@@ -135,6 +135,113 @@ def measurements(v):
     return timing, dc, np.sqrt(np.mean(window**2)), window.std()
 
 
+# 0.8 s of uninterrupted ADC samples. Padding gives a denser plot, not
+# extra resolving power. Spectral amplitudes are in volts, even in ADC view.
+FFT_N = 8000
+FFT_PAD = 4 * FFT_N
+FFT_HZ = np.fft.rfftfreq(FFT_PAD, 1 / RATE)
+FFT_T = np.arange(FFT_N) / RATE
+HANN = np.hanning(FFT_N + 1)[:-1]
+
+
+def spectrum(v, timing):
+    """Single-sided tone amplitudes and band-limited THD relative to H1."""
+    segment = v[-FFT_N:]
+    windowed = (segment - segment.mean()) * HANN
+    scale = np.sqrt(2) / HANN.sum()
+    amplitude = np.abs(np.fft.rfft(windowed, n=FFT_PAD)) * scale
+    amplitude[[0, -1]] /= np.sqrt(2)
+    if timing is None:
+        return amplitude, None
+    # Require a stable period and refine the local peak near its frequency.
+    k = round(timing[0] * FFT_PAD / RATE)
+    if k < 15 or k >= len(amplitude) - 3:
+        return amplitude, None
+    k += int(np.argmax(amplitude[k-2:k+3])) - 2
+    left, center, right = amplitude[k-1:k+2]
+    if center < 0.01 or center < max(left, right) or 2*center <= left+right:
+        return amplitude, None
+    delta = 0.5 * (right-left) / (2*center-left-right)
+    f0 = (k + delta) * RATE / FFT_PAD
+    # Keep harmonic main lobes clear of Nyquist. Evaluate at fractional
+    # frequencies instead of rounding each harmonic to its nearest FFT bin.
+    orders = np.arange(1, 11)
+    tones = f0 * orders[f0 * orders < RATE/2 - 2*RATE/FFT_N]
+    if len(tones) < 2:
+        return amplitude, None
+    levels = np.array([abs(np.sum(windowed * np.exp(-2j*np.pi*f*FFT_T))) * scale
+                       for f in tones])
+    thd = 100 * np.linalg.norm(levels[1:]) / levels[0]
+    return amplitude, (tones, levels, thd)
+
+
+class SpectrumPanel(W.QWidget):
+    def __init__(self):
+        super().__init__()
+        self.last = 0
+        layout = W.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        bar = W.QHBoxLayout()
+        layout.addLayout(bar)
+        self.span = W.QComboBox()
+        self.span.addItems(["0–200 Hz", "0–1 kHz", "0–5 kHz"])
+        self.summary = W.QLabel()
+        self.summary.setToolTip("THD = RMS of included harmonics divided by fundamental RMS. "
+                                "Includes distortion from the generator and receiver.")
+        bar.addWidget(self.span)
+        bar.addWidget(self.summary)
+        bar.addStretch()
+        caption = W.QLabel("Hann  •  8,000 samples  •  DC removed")
+        caption.setStyleSheet("color:#9bb1c9")
+        bar.addWidget(caption)
+        self.graph = pg.PlotWidget(background="#09111c")
+        layout.addWidget(self.graph)
+        self.graph.setMinimumHeight(145)
+        self.graph.showGrid(x=True, y=True, alpha=0.25)
+        self.graph.getAxis("left").enableAutoSIPrefix(False)
+        self.graph.getAxis("bottom").enableAutoSIPrefix(False)
+        self.graph.setLabel("left", "Tone RMS (V)")
+        self.graph.setLabel("bottom", "Frequency (Hz)")
+        self.graph.setLimits(xMin=0, xMax=RATE/2, minXRange=10)
+        self.graph.setMouseEnabled(x=True, y=False)
+        self.curve = self.graph.plot(pen=pg.mkPen("#ffc46b", width=1.6),
+                                     fillLevel=0, brush=(240, 158, 50, 40))
+        self.markers = self.graph.plot(pen=None, symbol='o', symbolSize=6,
+                                       symbolBrush="#fff1bd", symbolPen=None)
+        self.span.currentIndexChanged.connect(self.reset)
+        self.reset()
+        self.clear()
+
+    def reset(self):
+        self.graph.setXRange(0, (200, 1000, 5000)[self.span.currentIndex()], padding=0)
+
+    def clear(self):
+        self.last = 0
+        self.curve.clear()
+        self.markers.clear()
+        self.summary.setText("Waiting for 0.8 s of continuous data")
+
+    def display(self, v, timing):
+        if len(v) < FFT_N:
+            self.clear()
+            return
+        if time.monotonic() - self.last < 0.1:
+            return
+        self.last = time.monotonic()
+        amplitudes, result = spectrum(v, timing)
+        self.curve.setData(FFT_HZ, amplitudes)
+        self.graph.setYRange(0, max(0.01, float(amplitudes.max()) * 1.14), padding=0)
+        if result is None:
+            self.markers.clear()
+            self.summary.setText("THD —   •   No stable fundamental")
+            return
+        tones, levels, distortion = result
+        visible = levels >= levels[0] * 0.01
+        self.markers.setData(tones[visible], levels[visible])
+        self.summary.setText(f"H1   {tones[0]:.2f} Hz    {levels[0]:.3f} V RMS      "
+                             f"THD (H2–H{len(tones)})   {distortion:.2f}%")
+
+
 class Generator(W.QWidget):
     """Independent serial connection. Closing the port does not mute the DAC."""
     names = ("Sine", "Square", "Triangle", "Sawtooth")
@@ -290,6 +397,7 @@ class Scope(W.QWidget):
         self.connect_button.clicked.connect(self.toggle)
         self.pause = W.QPushButton("Pause")
         self.pause.setCheckable(True)
+        self.pause.toggled.connect(self.freeze_fft)
         self.pause.toggled.connect(lambda paused: self.pause.setText("Resume" if paused else "Pause"))
         reset = W.QPushButton("Reset view")
         reset.clicked.connect(self.reset)
@@ -298,6 +406,9 @@ class Scope(W.QWidget):
             row.addWidget(widget)
         row.addStretch()
         row.addWidget(self.stats)
+        self.show_fft = W.QCheckBox("FFT spectrum")
+        self.show_fft.setChecked(True)
+        row.insertWidget(5, self.show_fft)
         self.generator = Generator()
         layout.addWidget(self.generator)
         controls = W.QHBoxLayout()
@@ -324,7 +435,10 @@ class Scope(W.QWidget):
         controls.addWidget(self.range_note)
         controls.addStretch()
         self.plot = pg.PlotWidget(background="#09111c")
-        layout.addWidget(self.plot)
+        layout.addWidget(self.plot, 1)
+        self.fft = SpectrumPanel()
+        layout.addWidget(self.fft, 1)
+        self.show_fft.toggled.connect(self.toggle_fft)
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("left", "ADC counts")
         self.plot.setLabel("bottom", "Time relative to right edge (ms, nominal)")
@@ -363,7 +477,19 @@ class Scope(W.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update_trace)
 
+    def freeze_fft(self, paused):
+        if paused and self.snapshot is not None and self.show_fft.isChecked():
+            self.fft.last = 0
+            self.render_samples(self.snapshot)
+
+    def toggle_fft(self, enabled):
+        self.fft.setVisible(enabled)
+        if enabled and self.snapshot is not None:
+            self.fft.last = 0
+            self.render_samples(self.snapshot)
+
     def reset(self):
+        self.fft.reset()
         self.plot.setXRange(-200, 0, padding=0)
         self.units_changed()
 
@@ -395,6 +521,7 @@ class Scope(W.QWidget):
         self.guide.hide()
         for meter in self.meters:
             meter.setText("—")
+        self.fft.clear()
         self.trace.clear()
         self.stats.clear()
         self.indicator.clear()
@@ -442,6 +569,8 @@ class Scope(W.QWidget):
         calibrated = volts(y)
         values = y if raw else calibrated
         timing, dc, rms, ac = measurements(calibrated)
+        if self.show_fft.isChecked():
+            self.fft.display(calibrated, timing)
         labels = ["—"] * 3
         if timing is not None:
             hz, period, duty = timing
