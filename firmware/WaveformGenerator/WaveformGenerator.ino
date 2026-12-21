@@ -14,8 +14,31 @@ static dac_continuous_handle_t outputHandle;
 static int shape = 0, frequencyHz = 20, peakToPeakMv = 2590, offsetMv = 1660;
 static bool playing = false;
 
+// Board-specific DC calibration measured at GPIO34 through the 1 kOhm link.
+// Previous nominal settings in mV, in order:
+// 300, 500, 750, 1200, 1400, 1650, 1900, 2100, 2550, 2700, 2900.
+// Codes recover the old firmware's round(setting * 255 / 3300).
+// Only the interior points are measurements. The two nominal endpoints
+// preserve the full code range outside the measured 317..2800 mV interval.
+static constexpr int meterMv[] = {
+  0, 317, 512, 743, 1169, 1351, 1630, 1863, 2040, 2470, 2610, 2800, 3300
+};
+static constexpr int dacCodes[] = {
+  0, 23, 39, 58, 93, 108, 128, 147, 162, 197, 209, 224, 255
+};
+static_assert(sizeof(meterMv) == sizeof(dacCodes), "Calibration table length mismatch");
+
+uint8_t codeForMv(float target) {
+  if (target <= 0) return 0;
+  if (target >= 3300) return 255;
+  size_t hi = 1;
+  while (target > meterMv[hi]) ++hi;
+  const size_t lo = hi - 1;
+  const float fraction = (target - meterMv[lo]) / (meterMv[hi] - meterMv[lo]);
+  return lroundf(dacCodes[lo] + fraction * (dacCodes[hi] - dacCodes[lo]));
+}
+
 // One second with an integer number of cycles loops without a phase jump.
-// Voltage settings are nominal, assuming a 3.3 V DAC reference.
 bool play(int wave, int hz, int pp, int dc) {
   if (wave < 0 || wave > 3 || hz < 5 || hz > 1000 ||
       pp < 0 || pp > 3300 || dc < 0 || dc > 3300 ||
@@ -33,7 +56,7 @@ bool play(int wave, int hz, int pp, int dc) {
       case 2: v = 1.0f - 4.0f * fabsf(x - 0.5f); break;
       default: v = 2.0f * x - 1.0f; break;
     }
-    samples[i] = lroundf((dc + pp * 0.5f * v) * (255.0f / 3300.0f));
+    samples[i] = codeForMv(dc + pp * 0.5f * v);
     phase = (phase + hz) % RATE_HZ;
   }
   // The DMA driver copied the previous table, so it kept playing during calculation.
