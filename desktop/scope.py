@@ -1,6 +1,7 @@
 """ESP32 serial scope. Install with python -m pip install pyserial numpy pyqtgraph PyQt6
 Close Arduino's Serial Monitor and Plotter before connecting to the receiver.
 Requires firmware/Receiver/Receiver.ino on the receiving ESP32.
+Optional generator controls use firmware/WaveformGenerator/WaveformGenerator.ino.
 """
 import sys
 import binascii
@@ -88,15 +89,146 @@ def rising_edge(y):
     return len(y) - len(recent) + i - 1 + fraction, level
 
 
+class Generator(W.QWidget):
+    """Independent serial connection. Closing the port does not mute the DAC."""
+    names = ("Sine", "Square", "Triangle", "Sawtooth")
+
+    def __init__(self):
+        super().__init__()
+        self.device = None
+        self.poll = QtCore.QTimer(self)
+        self.poll.timeout.connect(self.read_reply)
+        self.port = W.QLineEdit("COM6")
+        self.port.setMaximumWidth(95)
+        self.link = W.QPushButton("Connect")
+        self.link.setMinimumWidth(115)
+        self.link.clicked.connect(self.toggle)
+        self.wave = W.QComboBox()
+        self.wave.addItems(self.names)
+        self.hz = W.QSpinBox()
+        self.hz.setRange(5, 1000)
+        self.hz.setValue(20)
+        self.hz.setSuffix(" Hz")
+        self.pp, self.dc = W.QDoubleSpinBox(), W.QDoubleSpinBox()
+        for box, default in ((self.pp, 2.59), (self.dc, 1.66)):
+            box.setDecimals(3)
+            box.setRange(0, 3.3)
+            box.setSingleStep(0.05)
+            box.setValue(default)
+            box.setSuffix(" V")
+        self.send = W.QPushButton("Apply")
+        self.send.clicked.connect(self.apply)
+        self.info = W.QLabel("Connect GPIO25 board • output continues after disconnect")
+        self.info.setWordWrap(True)
+        outer = W.QVBoxLayout(self)
+        outer.setContentsMargins(0, 6, 0, 0)
+        row, settings = W.QHBoxLayout(), W.QHBoxLayout()
+        outer.addLayout(row)
+        outer.addLayout(settings)
+        for item in (W.QLabel("GEN"), self.port, self.link, self.info):
+            row.addWidget(item)
+        row.setStretch(3, 1)
+        for item in (self.wave, self.hz, W.QLabel("Amplitude (Vpp)"), self.pp,
+                     W.QLabel("DC offset"), self.dc, self.send):
+            settings.addWidget(item)
+        self.enable_inputs(False)
+
+    def enable_inputs(self, enabled):
+        for widget in (self.wave, self.hz, self.pp, self.dc, self.send):
+            widget.setEnabled(enabled)
+
+    def close_port(self, message="Port closed • output may still be active"):
+        self.poll.stop()
+        if self.device is not None:
+            self.device.close()
+            self.device = None
+        self.port.setEnabled(True)
+        self.link.setText("Connect")
+        self.info.setText(message)
+        self.enable_inputs(False)
+
+    def toggle(self):
+        if self.device is not None:
+            self.close_port()
+            return
+        try:
+            self.device = serial.Serial(self.port.text().strip(), 115200, timeout=0, write_timeout=0.2)
+        except (OSError, ValueError) as exc:
+            self.info.setText(f"Check generator port • {exc}")
+            return
+        self.port.setEnabled(False)
+        self.link.setText("Disconnect")
+        self.info.setText("Checking generator firmware…")
+        self.pending = None
+        self.buffer = b""
+        self.deadline = time.monotonic() + 6
+        self.retry = 0
+        self.poll.start(50)
+
+    def apply(self):
+        pp, dc = round(self.pp.value()*1000), round(self.dc.value()*1000)
+        if pp > 2 * min(dc, 3300 - dc):
+            self.info.setText("Not applied • offset ± Vpp/2 must stay within 0 to 3.3 V")
+            return
+        self.pending = (self.wave.currentIndex(), self.hz.value(), pp, dc)
+        self.enable_inputs(False)
+        self.info.setText("Applying…")
+        self.deadline = time.monotonic() + 3
+        try:
+            self.device.write(("SET %d %d %d %d\n" % self.pending).encode())
+        except OSError as exc:
+            self.close_port(str(exc))
+
+    def read_reply(self):
+        now = time.monotonic()
+        if self.deadline and now >= self.deadline:
+            self.close_port("No confirmation • check generator port and WaveformGenerator.ino")
+            return
+        try:
+            if self.pending is None and now >= self.retry:
+                self.device.write(b"GET\n")
+                self.retry = now + 0.6
+            self.buffer += self.device.read(4096)
+        except OSError as exc:
+            self.close_port(str(exc))
+            return
+        lines = self.buffer.split(b"\n")
+        self.buffer = lines.pop()[-128:]
+        for raw in lines:
+            line = raw.decode("ascii", errors="ignore").strip()
+            if line.startswith("ERR "):
+                self.close_port(line)
+                return
+            parts = line.split()
+            if len(parts) != 5 or parts[0] != "GEN1" or not all(v.isdigit() for v in parts[1:]):
+                continue
+            values = tuple(map(int, parts[1:]))
+            if self.pending is not None and self.pending != values:
+                continue
+            wave, hz, pp, dc = values
+            if not (0 <= wave < 4 and 5 <= hz <= 1000 and 0 <= pp <= 2*min(dc, 3300-dc)):
+                continue
+            self.pending = ()
+            self.deadline = 0
+            self.enable_inputs(True)
+            self.wave.setCurrentIndex(wave)
+            self.hz.setValue(hz)
+            self.pp.setValue(pp/1000)
+            self.dc.setValue(dc/1000)
+            self.info.setText(f"Set • {self.names[wave]}   {hz} Hz   {pp/1000:g} Vpp   "
+                              f"{dc/1000:g} V offset   (nominal)")
+
+
 class Scope(W.QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("ESP32  /  Serial scope")
-        self.resize(1050, 600)
+        self.setWindowTitle("ESP32  /  Scope + waveform generator")
+        self.resize(1120, 730)
         self.device = None
         self.samples = Samples()
         self.setStyleSheet("""
             QWidget {background:#0c1521; color:#d7e7fa; font: 14px 'Segoe UI';}
+            QComboBox, QSpinBox, QDoubleSpinBox {background:#20334a; padding:5px; color:#d7e7fa;}
             QPushButton, QLineEdit {background:#20334a; padding:7px; border-radius:5px;}
             QPushButton:hover {background:#305270;}
             QPushButton:checked {background:#984f26;}
@@ -108,6 +240,7 @@ class Scope(W.QWidget):
         self.port = W.QLineEdit("COM7")
         self.port.setMaximumWidth(110)
         self.connect_button = W.QPushButton("Connect")
+        self.connect_button.setMinimumWidth(115)
         self.connect_button.clicked.connect(self.toggle)
         self.pause = W.QPushButton("Pause")
         self.pause.setCheckable(True)
@@ -115,10 +248,12 @@ class Scope(W.QWidget):
         reset = W.QPushButton("Reset view")
         reset.clicked.connect(self.reset)
         self.stats = W.QLabel()
-        for widget in (W.QLabel("CH 1"), self.port, self.connect_button, self.pause, reset):
+        for widget in (W.QLabel("SCOPE"), self.port, self.connect_button, self.pause, reset):
             row.addWidget(widget)
         row.addStretch()
         row.addWidget(self.stats)
+        self.generator = Generator()
+        layout.addWidget(self.generator)
         controls = W.QHBoxLayout()
         layout.addLayout(controls)
         self.trigger = W.QCheckBox("Rising edge trigger")
@@ -214,6 +349,7 @@ class Scope(W.QWidget):
 
     def closeEvent(self, event):
         self.disconnect()
+        self.generator.close_port()
         event.accept()
 
 

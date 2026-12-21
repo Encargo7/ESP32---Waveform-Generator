@@ -1,55 +1,104 @@
-/*
- * Two-board ESP32 sine wave test | Arduino IDE, ESP32 Dev Module
- *
- * Upload with GENERATOR_MODE set to 1 on the generator, then set it
- * to 0 and upload to the receiver using its own serial port.
- *
- * With USB disconnected, wire generator GPIO25 through 1 kOhm to
- * receiver GPIO34 and connect GND to GND. Power each board by USB.
- * Open Serial Plotter on the receiver at 115200 baud.
- * Use only the generator output for this unprotected input.
- */
+// Classic ESP32 Dev Module, Arduino-ESP32 4.0.0. Generator only.
+// GPIO25 -> 1 kOhm -> receiver GPIO34. Share GND. Power both by USB.
+#include <Arduino.h>
+#include <driver/dac_continuous.h>
+#include <math.h>
 
-#define GENERATOR_MODE 1
+#if !CONFIG_IDF_TARGET_ESP32 || !CONFIG_DAC_DMA_AUTO_16BIT_ALIGN
+#error "Select classic ESP32 Dev Module with automatic DAC DMA alignment"
+#endif
 
-#if GENERATOR_MODE == 1
+constexpr int RATE_HZ = 20000;
+static uint8_t samples[RATE_HZ];
+static dac_continuous_handle_t outputHandle;
+static int shape = 0, frequencyHz = 20, peakToPeakMv = 2590, offsetMv = 1660;
+static bool playing = false;
 
-constexpr int DAC_PIN = 25;
-constexpr int SAMPLES = 100;
-constexpr int TARGET_HZ = 100;
-constexpr int STEP_US = 1000000 / (TARGET_HZ * SAMPLES);
-uint8_t sineWave[SAMPLES];
-
-void setup() {
-  for (int i = 0; i < SAMPLES; ++i) {
-    sineWave[i] = static_cast<uint8_t>(128 + 100 * sin(2 * PI * i / SAMPLES));
+// One second with an integer number of cycles loops without a phase jump.
+// Voltage settings are nominal, assuming a 3.3 V DAC reference.
+bool play(int wave, int hz, int pp, int dc) {
+  if (wave < 0 || wave > 3 || hz < 5 || hz > 1000 ||
+      pp < 0 || pp > 3300 || dc < 0 || dc > 3300 ||
+      pp > 2 * dc || pp > 2 * (3300 - dc)) {
+    Serial.println("ERR Check frequency and voltage limits");
+    return false;
   }
+  int phase = 0;
+  for (int i = 0; i < RATE_HZ; ++i) {
+    const float x = float(phase) / RATE_HZ;
+    float v;
+    switch (wave) {
+      case 0: v = sinf(2.0f * float(PI) * x); break;
+      case 1: v = x < 0.5f ? 1.0f : -1.0f; break;
+      case 2: v = 1.0f - 4.0f * fabsf(x - 0.5f); break;
+      default: v = 2.0f * x - 1.0f; break;
+    }
+    samples[i] = lroundf((dc + pp * 0.5f * v) * (255.0f / 3300.0f));
+    phase = (phase + hz) % RATE_HZ;
+  }
+  // The DMA driver copied the previous table, so it kept playing during calculation.
+  if (playing && dac_continuous_stop_cyclically(outputHandle) != ESP_OK) {
+    Serial.println("ERR Cannot stop DAC");
+    return false;
+  }
+  playing = false;
+  if (dac_continuous_write_cyclically(outputHandle, samples, RATE_HZ, nullptr) != ESP_OK) {
+    Serial.println("ERR DAC start failed");
+    return false;
+  }
+  playing = true;
+  shape = wave;
+  frequencyHz = hz;
+  peakToPeakMv = pp;
+  offsetMv = dc;
+  return true;
 }
 
-void loop() {
-  for (int i = 0; i < SAMPLES; ++i) {
-    dacWrite(DAC_PIN, sineWave[i]);
-    // DAC writes add overhead, so the actual frequency will be lower.
-    delayMicroseconds(STEP_US);
+void reportSettings() {
+  if (playing) {
+    Serial.printf("GEN1 %d %d %d %d\n", shape, frequencyHz, peakToPeakMv, offsetMv);
+  } else {
+    Serial.println("ERR DAC idle");
   }
 }
-
-#elif GENERATOR_MODE == 0
-
-constexpr int ADC_PIN = 34;
-constexpr int SAMPLE_DELAY_US = 1000;  // Try 200 for more detail per cycle.
 
 void setup() {
   Serial.begin(115200);
-  analogReadResolution(12);
+  dac_continuous_config_t cfg = {};
+  cfg.chan_mask = DAC_CHANNEL_MASK_CH0; // GPIO25
+  cfg.freq_hz = RATE_HZ;
+  cfg.desc_num = 10;
+  cfg.buf_size = 4000; // Two DMA bytes per 8-bit input sample
+  cfg.clk_src = DAC_DIGI_CLK_SRC_DEFAULT;
+  cfg.chan_mode = DAC_CHANNEL_MODE_SIMUL;
+  ESP_ERROR_CHECK(dac_continuous_new_channels(&cfg, &outputHandle));
+  ESP_ERROR_CHECK(dac_continuous_enable(outputHandle));
+  play(shape, frequencyHz, peakToPeakMv, offsetMv);
 }
 
 void loop() {
-  // Raw 12-bit counts. ADC and serial overhead also affect sample timing.
-  Serial.println(analogRead(ADC_PIN));
-  delayMicroseconds(SAMPLE_DELAY_US);
+  static char line[64];
+  static size_t used = 0;
+  while (Serial.available()) {
+    char ch = Serial.read();
+    if (ch == '\r') continue;
+    if (ch != '\n') {
+      if (used < sizeof(line)) line[used++] = ch;
+      continue;
+    }
+    if (used < sizeof(line)) {
+      line[used] = 0;
+      int wave, hz, pp, dc;
+      char extra;
+      if (!strcmp(line, "GET")) {
+        reportSettings();
+      } else if (sscanf(line, "SET %4d %4d %4d %4d %c", &wave, &hz, &pp, &dc, &extra) == 4) {
+        if (play(wave, hz, pp, dc)) reportSettings();
+      } else {
+        Serial.println("ERR Unknown command");
+      }
+    }
+    used = 0;
+  }
+  delay(2);
 }
-
-#else
-#error "Set GENERATOR_MODE to 1 (generator) or 0 (receiver)"
-#endif
