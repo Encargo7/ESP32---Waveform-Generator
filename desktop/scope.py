@@ -86,27 +86,53 @@ class Samples:
                     self.start, self.total = self.last, 0
 
 
-def rising_edge(y):
-    """Find a recent upward midpoint crossing and its fractional sample index."""
-    recent = y[-2000:]
-    if len(recent) < 8:
-        return None
+def crossings(signal, level, band):
+    """Interpolate threshold crossings confirmed by a swing through both bands."""
+    outside = np.flatnonzero(np.abs(signal - level) >= band)
+    high = signal[outside] >= level
+    transitions = outside[1:][high[1:] != high[:-1]]
+    if not transitions.size:
+        return np.array([]), np.array([])
+    above = signal >= level
+    changes = np.flatnonzero(above[1:] != above[:-1]) + 1
+    i = changes[np.searchsorted(changes, transitions, side="right") - 1]
+    position = i - 1 + (level - signal[i-1]) / (signal[i] - signal[i-1])
+    return position[above[i]], position[~above[i]]
+
+
+def rising_edge(y, manual=None):
+    recent = y[-4000:].astype(float) if len(y) >= 4000 else y[-2000:].astype(float)
     low, high = np.percentile(recent, [5, 95])
     if high - low < 64:
         return None
-    level = (low + high) / 2
-    band = (high - low) * 0.08
-    # Require a swing across both sides of the threshold to reject chatter.
-    above = np.flatnonzero(recent >= level + band)
-    if not above.size:
+    level = (low + high) / 2 if manual is None else manual
+    margin = min(high - level, level - low)
+    if margin < 4:
         return None
-    below = np.flatnonzero(recent[:above[-1]] <= level - band)
-    if not below.size:
-        return None
-    start = below[-1]
-    i = start + np.flatnonzero(recent[start:] >= level)[0]
-    fraction = (level - recent[i-1]) / (recent[i] - recent[i-1])
-    return len(y) - len(recent) + i - 1 + fraction, level
+    up, _ = crossings(recent, level, min(0.08 * (high-low), margin * 0.75))
+    if up.size:
+        return len(y) - len(recent) + up[-1], level
+    return None
+
+
+def measurements(v):
+    """Use complete cycles if stable. Duty is time above the waveform midpoint."""
+    window = v[-2000:]
+    timing = None
+    low, high = np.percentile(v, [2, 98])
+    if high - low >= 0.05:
+        up, down = crossings(v, (low+high)/2, (high-low)*0.08)
+        if len(up) >= 3:
+            periods = np.diff(up)
+            period = periods.mean()
+            falls = down[(down > up[0]) & (down < up[-1])]
+            if (period >= 8 and len(falls) == len(periods)
+                    and np.max(np.abs(periods - period)) <= max(1.5, period*0.08)):
+                duty = 100 * np.sum(falls - up[:-1]) / (up[-1] - up[0])
+                timing = RATE / period, period * MS, duty
+                window = v[int(np.ceil(up[0])):int(np.ceil(up[-1]))]
+    dc = window.mean()
+    return timing, dc, np.sqrt(np.mean(window**2)), window.std()
 
 
 class Generator(W.QWidget):
@@ -279,6 +305,17 @@ class Scope(W.QWidget):
         self.trigger = W.QCheckBox("Rising edge trigger")
         self.trigger.setChecked(True)
         controls.addWidget(self.trigger)
+        self.auto_level = W.QCheckBox("Auto level")
+        self.auto_level.setChecked(True)
+        self.level = W.QDoubleSpinBox()
+        self.level.setRange(0.0, 3.3)
+        self.level.setDecimals(3)
+        self.level.setSingleStep(0.05)
+        self.level.setValue(1.65)
+        self.level.setSuffix(" V")
+        self.level.setEnabled(False)
+        controls.addWidget(self.auto_level)
+        controls.addWidget(self.level)
         self.indicator = W.QLabel()
         controls.addWidget(self.indicator)
         self.raw = W.QCheckBox("Raw ADC counts")
@@ -294,7 +331,31 @@ class Scope(W.QWidget):
         self.plot.setMouseEnabled(x=True, y=False)
         self.plot.setLimits(xMin=-8191*MS, xMax=0, minXRange=10*MS)
         self.trace = self.plot.plot(pen=pg.mkPen("#50efd2", width=2))
+        self.guide = pg.InfiniteLine(angle=0, movable=False,
+            pen=pg.mkPen("#f2b751", style=QtCore.Qt.PenStyle.DashLine))
+        self.plot.addItem(self.guide, ignoreBounds=True)
+        self.guide.hide()
+        metrics = W.QHBoxLayout()
+        layout.addLayout(metrics)
+        self.meters = []
+        for label in ("Frequency", "Period", "Duty", "DC offset", "RMS", "AC RMS"):
+            column = W.QVBoxLayout()
+            column.setSpacing(0)
+            metrics.addLayout(column, 1)
+            title = W.QLabel(label)
+            title.setStyleSheet("color:#9bb1c9; padding-bottom:0px")
+            column.addWidget(title)
+            value = W.QLabel("—")
+            value.setStyleSheet("font-size:18px; font-weight:600; padding-top:1px")
+            column.addWidget(value)
+            self.meters.append(value)
+        self.meters[2].setToolTip("Percentage of each cycle above the signal midpoint")
+        for meter in self.meters[3:]:
+            meter.setToolTip("Calibrated volts over complete cycles, or the last 2000 samples without a lock")
         self.snapshot = None
+        self.trigger.toggled.connect(self.trigger_changed)
+        self.auto_level.toggled.connect(self.trigger_changed)
+        self.level.valueChanged.connect(self.trigger_changed)
         self.raw.toggled.connect(self.units_changed)
         self.reset()
         self.status = W.QLabel("Close Arduino Serial Plotter and Monitor, then connect.")
@@ -305,6 +366,12 @@ class Scope(W.QWidget):
     def reset(self):
         self.plot.setXRange(-200, 0, padding=0)
         self.units_changed()
+
+    def trigger_changed(self):
+        self.auto_level.setEnabled(self.trigger.isChecked())
+        self.level.setEnabled(self.trigger.isChecked() and not self.auto_level.isChecked())
+        if self.snapshot is not None:
+            self.render_samples(self.snapshot)
 
     def units_changed(self):
         raw = self.raw.isChecked()
@@ -325,6 +392,9 @@ class Scope(W.QWidget):
         self.samples = Samples()
         self.snapshot = None
         self.range_note.clear()
+        self.guide.hide()
+        for meter in self.meters:
+            meter.setText("—")
         self.trace.clear()
         self.stats.clear()
         self.indicator.clear()
@@ -369,14 +439,31 @@ class Scope(W.QWidget):
 
     def render_samples(self, y):
         raw = self.raw.isChecked()
-        values = y if raw else volts(y)
+        calibrated = volts(y)
+        values = y if raw else calibrated
+        timing, dc, rms, ac = measurements(calibrated)
+        labels = ["—"] * 3
+        if timing is not None:
+            hz, period, duty = timing
+            labels = [f"{hz:.2f} Hz", f"{period:.3f} ms", f"{duty:.1f}%"]
+        labels.extend(f"{v:.3f} V" for v in (dc, rms, ac))
+        for meter, text in zip(self.meters, labels):
+            meter.setText(text)
+
         def reading(x):
             return f"{x:.1f} counts" if raw else f"{x:.3f} V"
         enabled = self.trigger.isChecked()
-        edge = rising_edge(y) if enabled else None
+        manual = None
+        if enabled and not self.auto_level.isChecked():
+            level_v = self.level.value()
+            manual = ((level_v - INTERCEPT) / GAIN if level_v <= JOIN
+                      else KNEE + (level_v - JOIN) / UPPER_GAIN)
+            self.guide.setValue(manual if raw else level_v)
+        self.guide.setVisible(manual is not None)
+        edge = rising_edge(y, manual) if enabled else None
         if edge is None:
             self.trace.setData(np.arange(1 - len(y), 1) * MS, values)
-            self.indicator.setText("Auto • free running" if enabled else "Free running")
+            self.indicator.setText("No crossing • free running" if enabled else "Free running")
         else:
             position, level = edge
             # Anchor the crossing at x=0. Preserve the measured samples
