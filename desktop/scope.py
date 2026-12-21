@@ -25,6 +25,29 @@ class Samples:
                 self.values.append(int(token))
 
 
+def rising_edge(y):
+    """Find a recent upward midpoint crossing and its fractional sample index."""
+    recent = y[-512:]
+    if len(recent) < 8:
+        return None
+    low, high = np.percentile(recent, [5, 95])
+    if high - low < 64:
+        return None
+    level = (low + high) / 2
+    band = (high - low) * 0.08
+    # Require a swing across both sides of the threshold to reject chatter.
+    above = np.flatnonzero(recent >= level + band)
+    if not above.size:
+        return None
+    below = np.flatnonzero(recent[:above[-1]] <= level - band)
+    if not below.size:
+        return None
+    start = below[-1]
+    i = start + np.flatnonzero(recent[start:] >= level)[0]
+    fraction = (level - recent[i-1]) / (recent[i] - recent[i-1])
+    return len(y) - len(recent) + i - 1 + fraction, level
+
+
 class Scope(W.QWidget):
     def __init__(self):
         super().__init__()
@@ -56,11 +79,19 @@ class Scope(W.QWidget):
             row.addWidget(widget)
         row.addStretch()
         row.addWidget(self.stats)
+        controls = W.QHBoxLayout()
+        layout.addLayout(controls)
+        self.trigger = W.QCheckBox("Rising edge trigger")
+        self.trigger.setChecked(True)
+        controls.addWidget(self.trigger)
+        self.indicator = W.QLabel()
+        controls.addWidget(self.indicator)
+        controls.addStretch()
         self.plot = pg.PlotWidget(background="#09111c")
         layout.addWidget(self.plot)
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("left", "ADC counts")
-        self.plot.setLabel("bottom", "Samples relative to latest reading")
+        self.plot.setLabel("bottom", "Samples relative to right edge")
         self.plot.setMouseEnabled(x=True, y=False)
         self.plot.setLimits(xMin=-8191, xMax=0, minXRange=10)
         self.trace = self.plot.plot(pen=pg.mkPen("#50efd2", width=2))
@@ -71,7 +102,7 @@ class Scope(W.QWidget):
         self.timer.timeout.connect(self.update_trace)
 
     def reset(self):
-        self.plot.setXRange(-199, 0, padding=0)
+        self.plot.setXRange(-79, 0, padding=0)
         self.plot.setYRange(0, 4095, padding=0)
 
     def toggle(self):
@@ -86,6 +117,7 @@ class Scope(W.QWidget):
         self.samples = Samples()
         self.trace.clear()
         self.stats.clear()
+        self.indicator.clear()
         self.pause.setChecked(False)
         self.port.setEnabled(False)
         self.connect_button.setText("Disconnect")
@@ -99,6 +131,7 @@ class Scope(W.QWidget):
             self.device = None
         self.port.setEnabled(True)
         self.connect_button.setText("Connect")
+        self.indicator.clear()
         self.status.setText("Disconnected")
 
     def update_trace(self):
@@ -113,7 +146,19 @@ class Scope(W.QWidget):
         if self.pause.isChecked() or not self.samples.values:
             return
         y = np.asarray(self.samples.values)
-        self.trace.setData(np.arange(1 - len(y), 1), y)
+        enabled = self.trigger.isChecked()
+        edge = rising_edge(y) if enabled else None
+        if edge is None:
+            self.trace.setData(np.arange(1 - len(y), 1), y)
+            self.indicator.setText("Auto • free running" if enabled else "Free running")
+        else:
+            position, level = edge
+            # Anchor the crossing at x=0. Preserve the measured samples
+            # and interpolate only the endpoint between adjacent readings.
+            stop = int(np.ceil(position))
+            x = np.append(np.arange(stop) - position, 0.0)
+            self.trace.setData(x, np.append(y[:stop], level))
+            self.indicator.setText(f"Triggered ↑  {level:.0f} counts")
         recent = y[-200:]
         self.stats.setText(f"Last {len(recent)} samples     Min {recent.min()}     "
                            f"Max {recent.max()}     Peak-to-peak {np.ptp(recent)} counts")
