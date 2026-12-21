@@ -17,8 +17,26 @@ The generator drove GPIO34 on the receiver from GPIO25 through 1 kΩ with a shar
 
 The spreadsheet displayed 0.51 and 2.61. Trailing zeros above align the columns. The differences assume those entries had no additional hidden digits.
 
-## Interpretation
+## Before generator calibration
 
-The largest difference from the requested output occurred at 2.70 V. The meter measured 2.61 V at the receiver input, 90 mV below the setting. The scope tracked that input within 1 mV. This makes the generator output the next place to investigate.
+The largest difference from the requested output occurred at 2.70 V. The meter measured 2.61 V at the receiver input, 90 mV below the setting. The scope tracked that input within 1 mV.
 
-These comparisons cover DC means on this board pair. Meter uncertainty, repeatability, AC amplitude accuracy and bandwidth remain uncharacterized. The four readings alone do not establish a ±2 mV accuracy specification.
+## Generator calibration check
+
+The [generator correction](https://github.com/Encargo7/ESP32---Waveform-Generator/commit/fc6edfd532b8fd4593bc9f3b01652ce0e8c9e901) used 11 earlier meter readings. These five additional DC settings were held out of both calibration tables.
+
+| Offset setting (V) | Meter (V) | Scope mean (V) | Scope − meter (mV) | Meter − setting (mV) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.60 | 0.597 | 0.596 | -1 | -3 |
+| 1.00 | 0.999 | 0.997 | -2 | -1 |
+| 1.50 | 1.486 | 1.487 | +1 | -14 |
+| 2.00 | 2.010 | 2.007 | -3 | +10 |
+| 2.50 | 2.500 | 2.505 | +5 | 0 |
+
+The mean absolute difference between the meter and the requested setting was **5.6 mV**. The largest deviation was 14 mV below the 1.50 V setting. The scope and meter differed by **2.4 mV on average** in absolute terms, with a maximum difference of 5 mV.
+
+The last two meter readings were recorded as 2.01 and 2.5 V. Calculations use the displayed values. The two runs used different settings, so a direct improvement percentage would require a matched retest.
+
+## Limits
+
+These results describe DC readings on this board pair. Comparing the two instruments while connected does not isolate meter loading. That requires observing the same DC setting with the probes disconnected, connected and disconnected again. Meter uncertainty, repeatability, AC amplitude accuracy and bandwidth remain uncharacterized.
