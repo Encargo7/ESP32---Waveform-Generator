@@ -1,8 +1,10 @@
 """ESP32 serial scope. Install with python -m pip install pyserial numpy pyqtgraph PyQt6
 Close Arduino's Serial Monitor and Plotter before connecting to the receiver.
-The receiver sends one raw 12-bit ADC reading per line at 115200 baud.
+Requires firmware/Receiver/Receiver.ino on the receiving ESP32.
 """
 import sys
+import binascii
+import time
 from collections import deque
 
 import numpy as np
@@ -11,23 +13,61 @@ from PyQt6 import QtCore, QtWidgets as W
 import pyqtgraph as pg
 
 
+RATE = 10000
+BLOCK = 128
+MAGIC = b"SCP1"
+FRAME = 8 + 2 * BLOCK
+MS = 1000 / RATE
+
+
 class Samples:
+    """Reassemble binary frames across USB reads, including after a port reset."""
     def __init__(self):
         self.values = deque(maxlen=8192)
-        self.partial = b''
+        self.buffer = bytearray()
+        self.expected = None
+        self.gaps = 0
+        self.last = time.monotonic()
+        self.total = 0
+        self.start = None
+        self.rate = 0
 
     def feed(self, data):
-        lines = (self.partial + data).split(b'\n')
-        self.partial = lines.pop()[:16]
-        for line in lines:
-            token = line.strip()
-            if 1 <= len(token) <= 4 and token.isdigit() and int(token) <= 4095:
-                self.values.append(int(token))
+        self.buffer.extend(data)
+        while len(self.buffer) >= FRAME:
+            offset = self.buffer.find(MAGIC)
+            if offset < 0:
+                del self.buffer[:-3]
+                break
+            del self.buffer[:offset]
+            if len(self.buffer) < FRAME:
+                break
+            body = self.buffer[4:FRAME-2]
+            crc = int.from_bytes(self.buffer[FRAME-2:FRAME], "little")
+            if binascii.crc_hqx(body, 0xffff) != crc:
+                del self.buffer[:1]
+                continue
+            del self.buffer[:FRAME]
+            seq = int.from_bytes(body[:2], "little")
+            if self.expected is not None and seq != self.expected:
+                self.gaps += 1
+                self.values.clear()  # Never join two unrelated waveform segments.
+            self.expected = (seq + 1) % 65536
+            self.values.extend(np.frombuffer(body, dtype="<u2", offset=2).tolist())
+            self.last = time.monotonic()
+            if self.start is None:
+                self.start = self.last
+            else:
+                self.total += BLOCK
+                elapsed = self.last - self.start
+                if elapsed >= 2:
+                    self.rate = self.total / elapsed
+                    self.start, self.total = self.last, 0
 
 
 def rising_edge(y):
     """Find a recent upward midpoint crossing and its fractional sample index."""
-    recent = y[-512:]
+    recent = y[-2000:]
     if len(recent) < 8:
         return None
     low, high = np.percentile(recent, [5, 95])
@@ -91,9 +131,9 @@ class Scope(W.QWidget):
         layout.addWidget(self.plot)
         self.plot.showGrid(x=True, y=True, alpha=0.25)
         self.plot.setLabel("left", "ADC counts")
-        self.plot.setLabel("bottom", "Samples relative to right edge")
+        self.plot.setLabel("bottom", "Time relative to right edge (ms, nominal)")
         self.plot.setMouseEnabled(x=True, y=False)
-        self.plot.setLimits(xMin=-8191, xMax=0, minXRange=10)
+        self.plot.setLimits(xMin=-8191*MS, xMax=0, minXRange=10*MS)
         self.trace = self.plot.plot(pen=pg.mkPen("#50efd2", width=2))
         self.reset()
         self.status = W.QLabel("Close Arduino Serial Plotter and Monitor, then connect.")
@@ -102,7 +142,7 @@ class Scope(W.QWidget):
         self.timer.timeout.connect(self.update_trace)
 
     def reset(self):
-        self.plot.setXRange(-79, 0, padding=0)
+        self.plot.setXRange(-200, 0, padding=0)
         self.plot.setYRange(0, 4095, padding=0)
 
     def toggle(self):
@@ -110,7 +150,7 @@ class Scope(W.QWidget):
             self.disconnect()
             return
         try:
-            self.device = serial.Serial(self.port.text().strip(), 115200, timeout=0)
+            self.device = serial.Serial(self.port.text().strip(), 921600, timeout=0)
         except (OSError, ValueError) as error:
             self.status.setText(f"Cannot open port. Close other serial apps and check the port. {error}")
             return
@@ -121,7 +161,7 @@ class Scope(W.QWidget):
         self.pause.setChecked(False)
         self.port.setEnabled(False)
         self.connect_button.setText("Disconnect")
-        self.status.setText("Waiting for ADC readings at 115200 baud...")
+        self.status.setText("Waiting for binary ADC frames at 921600 baud...")
         self.timer.start(30)
 
     def disconnect(self):
@@ -143,13 +183,20 @@ class Scope(W.QWidget):
             return
         # Keep draining the port while paused so resume returns to live data.
         self.samples.feed(data)
-        if self.pause.isChecked() or not self.samples.values:
+        if self.pause.isChecked():
+            self.status.setText("Paused • acquisition continues")
+            return
+        if time.monotonic() - self.samples.last > 2:
+            self.indicator.clear()
+            self.status.setText("No valid frames • check the receiver port and Receiver.ino • display held")
+            return
+        if not self.samples.values:
             return
         y = np.asarray(self.samples.values)
         enabled = self.trigger.isChecked()
         edge = rising_edge(y) if enabled else None
         if edge is None:
-            self.trace.setData(np.arange(1 - len(y), 1), y)
+            self.trace.setData(np.arange(1 - len(y), 1) * MS, y)
             self.indicator.setText("Auto • free running" if enabled else "Free running")
         else:
             position, level = edge
@@ -157,12 +204,13 @@ class Scope(W.QWidget):
             # and interpolate only the endpoint between adjacent readings.
             stop = int(np.ceil(position))
             x = np.append(np.arange(stop) - position, 0.0)
-            self.trace.setData(x, np.append(y[:stop], level))
+            self.trace.setData(x * MS, np.append(y[:stop], level))
             self.indicator.setText(f"Triggered ↑  {level:.0f} counts")
-        recent = y[-200:]
+        recent = y[-2000:]
         self.stats.setText(f"Last {len(recent)} samples     Min {recent.min()}     "
                            f"Max {recent.max()}     Peak-to-peak {np.ptp(recent)} counts")
-        self.status.setText("Scroll to zoom horizontally   /   Drag to pan   /   Pause to inspect")
+        rate = f"{self.samples.rate:,.0f} samples/s" if self.samples.rate else "Measuring..."
+        self.status.setText(f"Received: {rate}    •    Frame gaps: {self.samples.gaps}    •    Scroll to zoom / Drag to pan")
 
     def closeEvent(self, event):
         self.disconnect()
