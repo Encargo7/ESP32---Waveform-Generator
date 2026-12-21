@@ -4,6 +4,7 @@ Requires firmware/Receiver/Receiver.ino on the receiving ESP32.
 Optional generator controls use firmware/WaveformGenerator/WaveformGenerator.ino.
 """
 import sys
+import csv
 import binascii
 import time
 from collections import deque
@@ -49,6 +50,7 @@ class Samples:
         self.expected = None
         self.gaps = 0
         self.last = time.monotonic()
+        self.received = 0
         self.total = 0
         self.start = None
         self.rate = 0
@@ -73,6 +75,7 @@ class Samples:
             if self.expected is not None and seq != self.expected:
                 self.gaps += 1
                 self.values.clear()  # Never join two unrelated waveform segments.
+            self.received += BLOCK
             self.expected = (seq + 1) % 65536
             self.values.extend(np.frombuffer(body, dtype="<u2", offset=2).tolist())
             self.last = time.monotonic()
@@ -249,6 +252,7 @@ class Generator(W.QWidget):
     def __init__(self):
         super().__init__()
         self.device = None
+        self.confirmed = None
         self.poll = QtCore.QTimer(self)
         self.poll.timeout.connect(self.read_reply)
         self.port = W.QLineEdit("COM6")
@@ -323,7 +327,10 @@ class Generator(W.QWidget):
         if pp > 2 * min(dc, 3300 - dc):
             self.info.setText("Not applied • offset ± Vpp/2 must stay within 0 to 3.3 V")
             return
-        self.pending = (self.wave.currentIndex(), self.hz.value(), pp, dc)
+        self.command((self.wave.currentIndex(), self.hz.value(), pp, dc))
+
+    def command(self, values):
+        self.pending = values
         self.enable_inputs(False)
         self.info.setText("Applying…")
         self.deadline = time.monotonic() + 3
@@ -361,6 +368,7 @@ class Generator(W.QWidget):
             wave, hz, pp, dc = values
             if not (0 <= wave < 4 and 5 <= hz <= 1000 and 0 <= pp <= 2*min(dc, 3300-dc)):
                 continue
+            self.confirmed = values
             self.pending = ()
             self.deadline = 0
             self.enable_inputs(True)
@@ -370,6 +378,188 @@ class Generator(W.QWidget):
             self.dc.setValue(dc/1000)
             self.info.setText(f"Set • {self.names[wave]}   {hz} Hz   {pp/1000:g} Vpp   "
                               f"{dc/1000:g} V offset   (nominal)")
+
+
+SWEEP_HZ = (10, 20, 50, 100, 200, 500, 1000)
+SWEEP_COLUMNS = ("Set Hz", "Read Hz", "H1 V RMS", "AC V RMS", "DC V", "Δ dB vs 10 Hz", "THD H2–4 %")
+
+
+def sweep_point(counts, target):
+    """One continuous 0.8 s record. Compare the same harmonics at every step."""
+    v = volts(np.asarray(counts)[-FFT_N:])
+    timing, dc, _, ac = measurements(v)
+    _, result = spectrum(v, timing)
+    if result is None:
+        return None
+    tones, levels, _ = result
+    if len(levels) < 4 or abs(tones[0] - target) > max(0.1, target * 0.01):
+        return None
+    return (tones[0], levels[0], ac, dc, 100*np.linalg.norm(levels[1:4])/levels[0])
+
+
+class Sweep(W.QDialog):
+    """Run on the existing serial connections without blocking the UI."""
+    def __init__(self, scope):
+        super().__init__(scope)
+        self.scope = scope
+        self.gen = scope.generator
+        self.original = None
+        self.setWindowTitle("ESP32  /  Sine sweep")
+        self.resize(900, 450)
+        layout = W.QVBoxLayout(self)
+        layout.addWidget(W.QLabel("Generator → receiver    •    Sine    /    2 Vpp    /    1.65 V offset    /    3 captures per frequency"))
+        self.table = W.QTableWidget(len(SWEEP_HZ), len(SWEEP_COLUMNS))
+        self.table.setHorizontalHeaderLabels(SWEEP_COLUMNS)
+        self.table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setStyleSheet("QHeaderView::section {background:#20334a; color:#c8e5ff; padding:6px;} QTableWidget {gridline-color:#20334a;}")
+        layout.addWidget(self.table)
+        layout.addWidget(W.QLabel("Medians • Relative level uses the fundamental. THD includes harmonics 2–4 only."))
+        self.note = W.QLabel("Connect both boards. Start temporarily changes the generator for about 20 seconds.")
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        row = W.QHBoxLayout()
+        layout.addLayout(row)
+        self.start_button = W.QPushButton("Start sweep")
+        self.stop_button = W.QPushButton("Cancel")
+        self.save_button = W.QPushButton("Save CSV")
+        for button, action in ((self.start_button, self.start), (self.stop_button, self.cancel),
+                               (self.save_button, self.save)):
+            row.addWidget(button)
+            button.setAutoDefault(False)
+            button.clicked.connect(action)
+        self.stop_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.tick = QtCore.QTimer(self)
+        self.tick.timeout.connect(self.advance)
+        self.reset_table()
+
+    def reset_table(self):
+        self.table.clearContents()
+        for i, hz in enumerate(SWEEP_HZ):
+            self.table.setItem(i, 0, W.QTableWidgetItem(str(hz)))
+        self.rows = []
+
+    def start(self):
+        s, g = self.scope, self.gen
+        if (s.device is None or not s.samples.values or time.monotonic()-s.samples.last > 1
+                or g.device is None or not g.send.isEnabled() or g.confirmed is None):
+            self.note.setText("Connect SCOPE and GEN and wait for live data and generator confirmation.")
+            return
+        self.original = g.confirmed
+        self.reset_table()
+        self.start_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        for widget in (s.connect_button, s.pause, g):
+            widget.setEnabled(False)
+        self.tick.start(40)
+        self.next_tone()
+
+    def next_tone(self):
+        self.target = SWEEP_HZ[len(self.rows)]
+        self.captures = []
+        self.phase = "ack"
+        self.note.setText(f"Setting {self.target} Hz…")
+        self.deadline = time.monotonic() + 10
+        self.gen.command((0, self.target, 2000, 1650))
+
+    def advance(self):
+        s, g = self.scope, self.gen
+        now = time.monotonic()
+        if g.device is None:
+            self.finish("Generator connection lost. Check output settings manually.")
+            return
+        if self.phase == "restore":
+            if g.pending == () and g.confirmed == self.original:
+                self.finish(self.reason + " Previous settings restored.")
+            elif now > self.deadline:
+                self.finish("Restore unconfirmed. Check generator settings.")
+            return
+        if s.device is None or now > self.deadline:
+            self.restore(f"Stopped at {self.target} Hz. Check signal, ports and frame gaps.")
+            return
+        if self.phase == "ack":
+            if g.pending != () or g.confirmed != (0, self.target, 2000, 1650):
+                return
+            self.phase = "settle"
+            self.ready = now + 0.25
+        if self.phase == "settle":
+            if now < self.ready:
+                return
+            self.phase = "capture"
+            self.cursor = s.samples.received
+            self.gaps = s.samples.gaps
+        if self.gaps != s.samples.gaps:
+            self.gaps = s.samples.gaps
+            self.cursor = s.samples.received
+            self.captures.clear()
+        self.note.setText(f"{self.target} Hz    •    Capture {len(self.captures)+1} of 3")
+        if s.samples.received - self.cursor < FFT_N or len(s.samples.values) < FFT_N:
+            return
+        self.cursor = s.samples.received
+        point = sweep_point(s.samples.values, self.target)
+        if point is None:
+            return
+        self.captures.append(point)
+        if len(self.captures) < 3:
+            return
+        hz, h1, ac, dc, thd = np.median(self.captures, axis=0)
+        if not self.rows:
+            self.reference = h1
+        relative = 20*np.log10(h1/self.reference)
+        row = [str(self.target), f"{hz:.3f}", f"{h1:.5f}", f"{ac:.5f}",
+               f"{dc:.5f}", f"{relative:+.3f}", f"{thd:.3f}"]
+        for col, value in enumerate(row):
+            self.table.setItem(len(self.rows), col, W.QTableWidgetItem(value))
+        self.rows.append(row)
+        if len(self.rows) == len(SWEEP_HZ):
+            self.restore("Sweep complete.")
+        else:
+            self.next_tone()
+
+    def cancel(self):
+        if self.original is not None and self.phase != "restore":
+            self.restore("Sweep canceled.")
+
+    def restore(self, reason):
+        self.phase = "restore"
+        self.stop_button.setEnabled(False)
+        self.note.setText("Restoring generator settings…")
+        self.reason = reason
+        self.deadline = time.monotonic()+4
+        if self.gen.device is not None:
+            self.gen.command(self.original)
+
+    def finish(self, message):
+        self.tick.stop()
+        self.original = None
+        for widget in (self.scope.connect_button, self.scope.pause, self.gen):
+            widget.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        self.start_button.setEnabled(True)
+        self.save_button.setEnabled(bool(self.rows))
+        self.note.setText(message)
+
+    def reject(self):
+        if self.original is not None:
+            self.cancel()
+        else:
+            super().reject()
+
+    def save(self):
+        path, _ = W.QFileDialog.getSaveFileName(self, "Save measurements", "esp32-sweep.csv", "CSV (*.csv)")
+        if path:
+            try:
+                with open(path, "w", newline="", encoding="utf-8-sig") as out:
+                    writer = csv.writer(out)
+                    writer.writerow((*SWEEP_COLUMNS, "Sine Vpp set", "Offset V set", "Captures per median"))
+                    for row in self.rows:
+                        writer.writerow([*row, 2.0, 1.65, 3])
+                self.note.setText(f"Saved {len(self.rows)} measurements to {path}")
+            except OSError as error:
+                self.note.setText(str(error))
 
 
 class Scope(W.QWidget):
@@ -411,6 +601,10 @@ class Scope(W.QWidget):
         row.insertWidget(5, self.show_fft)
         self.generator = Generator()
         layout.addWidget(self.generator)
+        self.sweep = Sweep(self)
+        sweep_button = W.QPushButton("Sine sweep")
+        sweep_button.clicked.connect(self.sweep.show)
+        self.generator.layout().itemAt(0).layout().addWidget(sweep_button)
         controls = W.QHBoxLayout()
         layout.addLayout(controls)
         self.trigger = W.QCheckBox("Rising edge trigger")
@@ -609,6 +803,10 @@ class Scope(W.QWidget):
         self.range_note.setText("Extrapolated outside 0.317–2.800 V" if outside and not raw else "")
 
     def closeEvent(self, event):
+        if self.sweep.original is not None:
+            self.sweep.cancel()
+            event.ignore()
+            return
         self.disconnect()
         self.generator.close_port()
         event.accept()
