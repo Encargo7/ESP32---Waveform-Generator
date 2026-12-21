@@ -21,6 +21,26 @@ FRAME = 8 + 2 * BLOCK
 MS = 1000 / RATE
 
 
+# Bench calibration for this GPIO34 receiver only. Each row is
+# (ADC minimum, ADC maximum, DMM volts). Midranges approximate sample means.
+CAL = np.array([
+    (210, 267, 0.317), (714, 788, 0.743), (1244, 1307, 1.169),
+    (1809, 1874, 1.630), (2302, 2376, 2.040), (2833, 2909, 2.470),
+    (3292, 3413, 2.800),
+])
+COUNTS = CAL[:, :2].mean(axis=1)
+GAIN, INTERCEPT = np.polyfit(COUNTS[:-1], CAL[:-1, 2], 1)
+KNEE = COUNTS[-2]
+JOIN = GAIN * KNEE + INTERCEPT
+UPPER_GAIN = (CAL[-1, 2] - JOIN) / (COUNTS[-1] - KNEE)
+
+
+def volts(counts):
+    """Continuous two-segment estimate. Flag extrapolation in the display."""
+    x = np.asarray(counts, dtype=float)
+    return np.where(x <= KNEE, GAIN*x + INTERCEPT, JOIN + UPPER_GAIN*(x-KNEE))
+
+
 class Samples:
     """Reassemble binary frames across USB reads, including after a port reset."""
     def __init__(self):
@@ -261,6 +281,10 @@ class Scope(W.QWidget):
         controls.addWidget(self.trigger)
         self.indicator = W.QLabel()
         controls.addWidget(self.indicator)
+        self.raw = W.QCheckBox("Raw ADC counts")
+        controls.addWidget(self.raw)
+        self.range_note = W.QLabel()
+        controls.addWidget(self.range_note)
         controls.addStretch()
         self.plot = pg.PlotWidget(background="#09111c")
         layout.addWidget(self.plot)
@@ -270,6 +294,8 @@ class Scope(W.QWidget):
         self.plot.setMouseEnabled(x=True, y=False)
         self.plot.setLimits(xMin=-8191*MS, xMax=0, minXRange=10*MS)
         self.trace = self.plot.plot(pen=pg.mkPen("#50efd2", width=2))
+        self.snapshot = None
+        self.raw.toggled.connect(self.units_changed)
         self.reset()
         self.status = W.QLabel("Close Arduino Serial Plotter and Monitor, then connect.")
         layout.addWidget(self.status)
@@ -278,7 +304,14 @@ class Scope(W.QWidget):
 
     def reset(self):
         self.plot.setXRange(-200, 0, padding=0)
-        self.plot.setYRange(0, 4095, padding=0)
+        self.units_changed()
+
+    def units_changed(self):
+        raw = self.raw.isChecked()
+        self.plot.setLabel("left", "ADC counts" if raw else "Estimated voltage (V)")
+        self.plot.setYRange(0, 4095 if raw else 3.4, padding=0)
+        if self.snapshot is not None:
+            self.render_samples(self.snapshot)
 
     def toggle(self):
         if self.device is not None:
@@ -290,6 +323,8 @@ class Scope(W.QWidget):
             self.status.setText(f"Cannot open port. Close other serial apps and check the port. {error}")
             return
         self.samples = Samples()
+        self.snapshot = None
+        self.range_note.clear()
         self.trace.clear()
         self.stats.clear()
         self.indicator.clear()
@@ -327,11 +362,20 @@ class Scope(W.QWidget):
             return
         if not self.samples.values:
             return
-        y = np.asarray(self.samples.values)
+        self.snapshot = np.asarray(self.samples.values)
+        self.render_samples(self.snapshot)
+        rate = f"{self.samples.rate:,.0f} samples/s" if self.samples.rate else "Measuring..."
+        self.status.setText(f"Received: {rate}    •    Frame gaps: {self.samples.gaps}    •    Scroll to zoom / Drag to pan")
+
+    def render_samples(self, y):
+        raw = self.raw.isChecked()
+        values = y if raw else volts(y)
+        def reading(x):
+            return f"{x:.1f} counts" if raw else f"{x:.3f} V"
         enabled = self.trigger.isChecked()
         edge = rising_edge(y) if enabled else None
         if edge is None:
-            self.trace.setData(np.arange(1 - len(y), 1) * MS, y)
+            self.trace.setData(np.arange(1 - len(y), 1) * MS, values)
             self.indicator.setText("Auto • free running" if enabled else "Free running")
         else:
             position, level = edge
@@ -339,13 +383,14 @@ class Scope(W.QWidget):
             # and interpolate only the endpoint between adjacent readings.
             stop = int(np.ceil(position))
             x = np.append(np.arange(stop) - position, 0.0)
-            self.trace.setData(x * MS, np.append(y[:stop], level))
-            self.indicator.setText(f"Triggered ↑  {level:.0f} counts")
-        recent = y[-2000:]
-        self.stats.setText(f"Last {len(recent)} samples     Min {recent.min()}     "
-                           f"Max {recent.max()}     Peak-to-peak {np.ptp(recent)} counts")
-        rate = f"{self.samples.rate:,.0f} samples/s" if self.samples.rate else "Measuring..."
-        self.status.setText(f"Received: {rate}    •    Frame gaps: {self.samples.gaps}    •    Scroll to zoom / Drag to pan")
+            self.trace.setData(x * MS, np.append(values[:stop], level if raw else volts(level)))
+            self.indicator.setText("Triggered ↑  " + reading(level if raw else volts(level)))
+        recent = values[-2000:]
+        self.stats.setText(f"Last {len(recent)}   Min {reading(recent.min())}   "
+                           f"Max {reading(recent.max())}   Mean {reading(recent.mean())}   "
+                           f"Pk-pk {reading(np.ptp(recent))}")
+        outside = y.min() < COUNTS[0] or y.max() > COUNTS[-1]
+        self.range_note.setText("Extrapolated outside 0.317–2.800 V" if outside and not raw else "")
 
     def closeEvent(self, event):
         self.disconnect()
