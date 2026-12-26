@@ -22,7 +22,9 @@ class Link:
 
     def __init__(self):
         self.goes_to = {i: {i} for i in range(9)}   # Sending pin to receiving pins.
-        self.levels = 0
+        self.levels = self.lows = 0                 # Pins the sender drives high or low.
+        self.pull_ups, self.at_3v3 = set(), set()   # Receiving pins.
+        self.version = 2
         self.running = None
         self.fails_from = None                      # Clock speed where bits start to flip.
         self.drops = False
@@ -31,8 +33,10 @@ class Link:
         self.random = np.random.default_rng(1)
 
     def pins(self):
-        return sum(1 << j for j in range(9)
-                   if any(self.levels >> i & 1 and j in to for i, to in self.goes_to.items()))
+        def driven(mask, j):
+            return any(mask >> i & 1 and j in to for i, to in self.goes_to.items())
+        return sum(1 << j for j in range(9) if j in self.at_3v3 or driven(self.levels, j)
+                   or j in self.pull_ups and not driven(self.lows, j))
 
     def capture(self, count, setup):
         divider, name = self.running
@@ -77,7 +81,8 @@ class FakePort:
         if self.role is None:
             self.out += b"GEN1 0 20 2590 1660\n"
         elif word == "ID":
-            self.out += b"LINK %s 1\r\n" % self.role.encode()
+            version = self.link.version if self.role == "counter" else 1
+            self.out += b"LINK %s %d\r\n" % (self.role.encode(), version)
         elif word == "PINS":
             self.out += b"OK PINS %d\r\n" % self.link.pins()
         elif word == "CAP":
@@ -91,6 +96,7 @@ class FakePort:
             if word == "RUN":
                 self.link.running = numbers[0], stage2.PATTERNS[numbers[1]]
             self.link.levels = numbers[0] if word == "SET" else 0
+            self.link.lows = numbers[0] if word == "LOW" else 0
             self.out += b"OK " + data.strip() + b"\r\n"
 
 
@@ -195,6 +201,37 @@ class Runs(unittest.TestCase):
             code, text, _ = self.run_main(link, "--check")
             self.assertEqual(code, 2)
             self.assertIn(words, text)
+
+    def test_pull_up_is_told_apart_from_3v3(self):
+        link = Link()
+        link.pull_ups = {5}
+        code, text, _ = self.run_main(link, "--check")
+        self.assertEqual(code, 0, text)
+        self.assertIn("GPIO5 rests high because of a part on one of the boards", text)
+
+        link.at_3v3 = {5}
+        code, text, _ = self.run_main(link, "--check")
+        self.assertEqual(code, 2)
+        self.assertIn("GPIO5: stays high even when the sending board pulls it low", text)
+
+    def test_faults_on_a_pulled_up_wire_are_still_found(self):
+        for change, words in (
+                ({5: set()}, "GPIO5: stays high"),
+                ({4: {5}, 5: {4}}, "GPIO5: arrives at receiver GPIO18 instead"),
+                ({4: {4, 5}, 5: {4, 5}}, "GPIO18: also reaches GPIO5")):
+            link = Link()
+            link.goes_to.update(change)
+            link.pull_ups = {5}
+            code, text, _ = self.run_main(link, "--check")
+            self.assertEqual(code, 2)
+            self.assertIn(words, text)
+
+    def test_old_counter_sketch_is_named(self):
+        link = Link()
+        link.version = 1
+        code, text, _ = self.run_main(link, "--check")
+        self.assertEqual(code, 2)
+        self.assertIn("Upload the one from this folder", text)
 
     def test_wrong_sketches_are_explained(self):
         with patch.object(stage2.Board, "ask", lambda board, *_: None):

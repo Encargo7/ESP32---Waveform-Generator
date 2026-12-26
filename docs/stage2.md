@@ -43,7 +43,7 @@ One board puts a new value on eight wires at every clock tick. The other stores 
    python desktop/stage2.py --check
    ```
 
-   It drives one wire at a time and names any that is missing, swapped or touching another.
+   It drives one wire at a time and names any that is missing, swapped or touching another. A pin can also rest high because of a pull-up resistor or LED on one of the boards. The check then has the sending board pull that wire low at its weakest drive. If the wire follows, it is safe to test. If it stays high, the wire is missing or an end touches 3V3, and the full test does not start.
 6. Run the full test, about four minutes:
 
    ```sh

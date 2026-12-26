@@ -8,6 +8,7 @@
 //   ID                      which sketch this is
 //   RUN <divider> <pattern> clock at 40 MHz / divider; pattern 0 counts, 1 is noise
 //   SET <mask>              drive the marked pins high and release the rest
+//   LOW <mask>              pull the marked pins low, gently, and release the rest
 //   STOP                    release every pin
 #include <Arduino.h>
 #include "driver/gpio.h"
@@ -53,18 +54,21 @@ void stopClock() {
   i2s_ll_tx_stop_link(&I2S0);
 }
 
-// Pins marked in the mask go high. The others are inputs with a weak pull-down,
-// so two shorted wires never have one board pin pushing against another.
-void setPins(uint32_t mask) {
+// Pins marked in the mask go high or low. The others are inputs with a weak
+// pull-down, so two shorted wires never have one board pin pushing against another.
+// Low uses the weakest drive: enough to beat a pull-up resistor or an LED, while
+// keeping the current small if the wire is really in 3V3.
+void setPins(uint32_t mask, bool high = true) {
   for (size_t i = 0; i < std::size(PINS); ++i) {
-    const bool high = mask >> i & 1;
+    const bool driven = mask >> i & 1;
     gpio_config_t cfg = {};
     cfg.pin_bit_mask = 1ULL << PINS[i];
-    cfg.mode = high ? GPIO_MODE_OUTPUT : GPIO_MODE_INPUT;
-    cfg.pull_down_en = high ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE;
+    cfg.mode = driven ? GPIO_MODE_OUTPUT : GPIO_MODE_INPUT;
+    cfg.pull_down_en = driven ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE;
     gpio_set_level(PINS[i], high);
+    gpio_set_drive_capability(PINS[i], driven && !high ? GPIO_DRIVE_CAP_0 : GPIO_DRIVE_CAP_DEFAULT);
     ESP_ERROR_CHECK(gpio_config(&cfg));
-    if (high) esp_rom_gpio_connect_out_signal(PINS[i], SIG_GPIO_OUT_IDX, false, false);
+    if (driven) esp_rom_gpio_connect_out_signal(PINS[i], SIG_GPIO_OUT_IDX, false, false);
   }
 }
 
@@ -125,7 +129,7 @@ void handle(const char *line) {
   unsigned a = 0, b = 0;
   char extra;
   if (!strcmp(line, "ID")) {
-    Serial.println("LINK counter 1");
+    Serial.println("LINK counter 2");
   } else if (sscanf(line, "RUN %2u %1u %c", &a, &b, &extra) == 2 && a >= 2 && a <= 40 && b <= 1) {
     startClock(a, b);
     Serial.printf("OK RUN %u %u\n", a, b);
@@ -133,6 +137,10 @@ void handle(const char *line) {
     stopClock();
     setPins(a);
     Serial.printf("OK SET %u\n", a);
+  } else if (sscanf(line, "LOW %3u %c", &a, &extra) == 1 && a < 1u << std::size(PINS)) {
+    stopClock();
+    setPins(a, false);
+    Serial.printf("OK LOW %u\n", a);
   } else if (!strcmp(line, "STOP")) {
     stopClock();
     setPins(0);

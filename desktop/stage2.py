@@ -33,6 +33,7 @@ PATTERNS = ("count", "noise")
 # Memory layout and clock edge. Both are tried at every speed, best one wins.
 SETUPS = ((1, 0), (1, 1), (3, 0), (3, 1))
 RATE_LIMIT = 0.05
+COUNTER_VERSION = "2"                          # From LinkCounter.ino's reply to ID.
 MAGIC = b"LNK1"
 # Matches Header in firmware/LinkReceiver/LinkReceiver.ino.
 HEADER = struct.Struct("<4sHHIIIHH")
@@ -149,7 +150,7 @@ class Board:
 def identify(counter, receiver):
     """Return the boards in the right order, whichever port each one is on."""
     # Opening a port restarts the board, so give it time.
-    roles = {}
+    roles, versions = {}, {}
     for board in (counter, receiver):
         reply = board.ask("ID", "LINK ", 8)
         role = reply.split()[1] if reply else None
@@ -159,34 +160,44 @@ def identify(counter, receiver):
         if role in roles:
             raise TestError(f"Both boards are running the {role} sketch. "
                             "Flash the other sketch to one of them.")
-        roles[role] = board
+        roles[role], versions[role] = board, reply.split()[2:]
+    if versions["counter"] != [COUNTER_VERSION]:
+        raise TestError(f"The sending board on {roles['counter'].port.port} has a different version of "
+                        "LinkCounter.ino. Upload the one from this folder, then run this again.")
     return roles["counter"], roles["receiver"]
 
 
-def wiring_faults(counter, receiver):
-    """Drive one wire at a time and see which receiver pins follow."""
-    def read(mask):
-        counter.must(f"SET {mask}", f"OK SET {mask}")
+def check_wiring(counter, receiver):
+    """Drive one wire at a time and see which receiver pins follow.
+
+    Returns the faults, and the names of pins that something harmless pulls high.
+    """
+    def read(command):
+        counter.must(command, f"OK {command}")
         return int(receiver.must("PINS", "OK PINS").split()[2])
 
-    faults = []
-    idle = read(0)
+    faults, pulled = [], []
+    idle = read("SET 0")
     for i, name in enumerate(NAMES):
-        if idle >> i & 1:
-            faults.append(f"{name}: receiver pin is high with nothing driving it")
-    for i, name in enumerate(NAMES):
-        seen = read(1 << i) & ~idle
-        others = [NAMES[j] for j in range(len(PINS)) if j != i and seen >> j & 1]
-        if idle >> i & 1:
-            continue
-        if seen >> i & 1 and others:
-            faults.append(f"{name}: also reaches {', '.join(others)}, so those wires touch")
+        follows = read(f"SET {1 << i}") & ~idle
+        if idle:
+            # A pin that is already high can only show a change by going low.
+            follows |= idle & ~read(f"LOW {1 << i}")
+        others = [NAMES[j] for j in range(len(PINS)) if j != i and follows >> j & 1]
+        if follows >> i & 1:
+            if others:
+                faults.append(f"{name}: also reaches {', '.join(others)}, so those wires touch")
+            elif idle >> i & 1:
+                pulled.append(name)
         elif others:
             faults.append(f"{name}: arrives at receiver {', '.join(others)} instead")
-        elif not seen:
+        elif idle >> i & 1:
+            faults.append(f"{name}: stays high even when the sending board pulls it low. The wire is "
+                          "missing or loose, or one of its ends touches 3V3")
+        else:
             faults.append(f"{name}: does not arrive")
     counter.must("STOP", "OK STOP")
-    return faults
+    return faults, pulled
 
 
 def parse(buffer):
@@ -394,7 +405,7 @@ def main(argv=None):
                 serial.Serial(args.receiver, BAUD, timeout=0.05, write_timeout=1) as b:
             counter, receiver = identify(Board(a), Board(b))
             print(f"Sending board on {counter.port.port}, capturing board on {receiver.port.port}.")
-            faults = wiring_faults(counter, receiver)
+            faults, pulled = check_wiring(counter, receiver)
             if faults:
                 print("\nWiring problems (names are the sending board's pins):")
                 for fault in faults:
@@ -402,6 +413,9 @@ def main(argv=None):
                 print("\nFix these, then run this again. Unplug both boards while you move wires.")
                 return 2
             print("Wiring is right: all nine wires arrive where they should.")
+            if pulled:
+                print(f"{', '.join(pulled)} rests high because of a part on one of the boards, such as "
+                      "a pull-up resistor. The sending board can pull it low, so it is safe to test.")
             if args.check:
                 return 0
             print("Running the full test. It takes several minutes, so leave the wires alone.\n")
