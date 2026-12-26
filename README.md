@@ -30,7 +30,11 @@ The table isolates the averaging effect by subtracting the first-word response f
 | 900 | -0.7626 | -0.0819 | -0.0871 |
 | 1000 | -0.9535 | -0.0997 | -0.1076 |
 
-Source data came from the original paired CSV and the corrected run’s on-screen summary, with three captures per tone. The app blocked the second export because a companion file already existed. Only the post-change medians were available for comparison, so the spread across repeats remains unverified. Save under a fresh filename to retain the capture data.
+### Repeatability across 39 captures
+
+The corrected sweep (`fixed-run-01.csv` and `fixed-run-01.captures.csv`) contains three captures at each of 13 frequencies. Median frequency and both fundamental RMS medians match the summary at its displayed precision for every tone.
+
+At 1 kHz the spread between the highest and lowest averaged fundamental readings fell from **65.108 mV to 0.033 mV**. The largest spread after correction was **2.670 mV at 900 Hz** (0.38% of the median). The third capture at 900 Hz read 900.117 Hz and both amplitude readings dipped together. Repeat 900 Hz and 1 kHz with unchanged wiring to check whether that dip recurs. Three captures per tone do not establish long-term stability.
 
 ## Run the paired ADC experiment
 
