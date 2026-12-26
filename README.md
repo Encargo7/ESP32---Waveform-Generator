@@ -2,6 +2,10 @@
 
 This branch starts from the [measured two-ESP32 prototype](https://github.com/Encargo7/ESP32---Waveform-Generator/tree/3e55986d3eb0e5f6ca39703bbbd998ae9b84d172). The existing receiver, generator and desktop app still run the baseline design. The external ADC, capture memory and new analog circuit are proposed experiments. No Rev C hardware has been validated.
 
+## Stage 1 • Burst mode
+
+The receiver can now pause its live stream, fill memory with up to 8192 samples at 10 kS/s to 2 MS/s, and send them as one checked frame. [Run the stage 1 test](docs/stage1.md) to find how fast the built-in converter is still usable. The code has not been run on the boards yet, so there are no results here.
+
 ## Generator sample order • bench update
 
 The classic ESP32 generator now reverses adjacent DAC table entries before DMA playback. Each 4000-byte descriptor contains 2000 expanded samples, so the pairs stay within descriptor boundaries. The receiver still averages adjacent ADC readings. Swapping two readings inside that same average would give the same result.
