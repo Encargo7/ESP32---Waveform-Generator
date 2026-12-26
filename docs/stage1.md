@@ -21,7 +21,26 @@ First full run on the two boards, 25 December 2026, with the converter clock at 
 - **Amplitude:** the −0.35% is close to the −0.41% expected from the generator's own steps, so little of it comes from the converter.
 - **Usable range:** a 1 kHz sine still measures correctly at 2 MS/s because it changes slowly. Repeated readings add no detail to fast signals, so treat 250 kS/s as the real limit.
 
-**Still open:** the 900 Hz live-stream check spread by 24.0 mV (3.42%) over 10 captures, against 3.3 mV (0.47%) at 1 kHz. That version of the script could mix samples from before the generator changed into the first capture. In a simulation, about 0.14 s of the old steady voltage lowers a 900 Hz reading by 3.6%, while a single slipped sample lowers it by 1.3% at most. The script now drops old samples first, so this check needs repeating.
+![1 kHz error, noise and new readings against sample rate](../results/stage1/stage1.png)
+
+Full data: [summary](../results/stage1/stage1.csv), [every burst](../results/stage1/stage1.bursts.csv), [900 Hz check](../results/stage1/stage1.repeat.csv).
+
+### The odd 900 Hz reading
+
+It is not specific to 900 Hz, and the best explanation is that nothing is broken. The two boards have separate clocks that differ slightly. The generator changes its voltage every 50 µs, and the receiver's sampling moment slowly drifts across those steps. Each time it crosses one, the captured sine jumps by 50 µs.
+
+I simulated a 7 ppm clock difference (one crossing about every 7 seconds) and compared it with the run:
+
+| Capture with a crossing | Simulated | Measured |
+| --- | --- | --- |
+| 1 kHz live stream | up to 1000.14 Hz, −0.41% | 1000.12 Hz, −0.46% |
+| 900 Hz live stream, crossing near the end | 900.008 Hz, −0.05% | 900.007 Hz, −0.06% |
+| 900 Hz in the older paired sweep | up to 900.13 Hz, −0.33% | 900.117 Hz, −0.38% |
+| 10 kS/s bursts, leftover after the sine fit | 32 to 64 mV, against 2 mV without one | 28 to 63 mV in 7 of 100, against a median of 5 mV |
+
+About 6 affected bursts in 100 would be expected, and there were 7. The clock difference itself has not been measured directly.
+
+One capture does not fit: the first 900 Hz one read 3.4% low, and a crossing explains only about 0.3% of that. The likely cause was the test script. It could mix samples from before the generator changed into the first capture, and in a simulation 0.14 s of the old steady voltage lowers the reading by 3.6%. The script now drops old samples first. A repeat run should show no drop larger than about 0.5%.
 
 ## Run it
 

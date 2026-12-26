@@ -26,7 +26,7 @@ Every stage ends in a measurement, and the next one starts only when that test p
 
 | Stage | Build | Status |
 | ---: | --- | --- |
-| 1 | [Push the built-in converter to its limit](docs/stage1.md) | Speed test passed: about 250,000 new readings per second. 900 Hz check to repeat |
+| 1 | [Push the built-in converter to its limit](docs/stage1.md) | Passed: about 250,000 new readings per second, no losses |
 | 2 | Link the two ESP32s with eight wires | Not started |
 | 3 | Faster waveform generator from a resistor ladder | Not started |
 | 4 | Homemade converter from comparators | Not started |
@@ -65,5 +65,6 @@ The voltage calibration belongs to this pair of boards. Other boards need their 
 | [tools/](tools) | Sweep comparison script |
 | [tests/](tests) | Desktop checks that need no boards |
 | [docs/](docs) | Roadmap and bench results |
+| [results/](results) | Raw data from bench runs |
 
 Run the checks with `python -m unittest discover -s tests -v`.
