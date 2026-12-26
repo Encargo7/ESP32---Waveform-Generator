@@ -15,6 +15,9 @@ import serial
 from PyQt6 import QtCore, QtWidgets as W
 import pyqtgraph as pg
 
+import burst
+from burst_window import BurstWindow
+
 
 RATE = 10000
 BLOCK = 128
@@ -57,18 +60,38 @@ class Samples:
         self.total = 0
         self.start = None
         self.rate = 0
+        self.burst = None  # Latest burst frame, for the burst window and stage1.py.
+
+    def take_burst(self):
+        """Consume a burst at the start of the buffer. False if it is incomplete."""
+        result, used = burst.parse(self.buffer)
+        if not used:
+            return False
+        del self.buffer[:used]
+        if result is not None:
+            self.burst = result
+            # The live stream paused for the burst, so start a new history.
+            self.values.clear()
+            self.first.clear()
+            self.expected = self.start = None
+            self.last = time.monotonic()
+        return True
 
     def feed(self, data):
         self.buffer.extend(data)
-        while len(self.buffer) >= FRAME:
-            offset = self.buffer.find(b"SCP")
+        while len(self.buffer) >= burst.HEADER.size:
+            offset = self.buffer.find(b"SC")
             if offset < 0:
-                del self.buffer[:-3]
+                del self.buffer[:-1]
                 break
             del self.buffer[:offset]
             if len(self.buffer) < 4:
                 break
             magic = self.buffer[:4]
+            if magic == burst.MAGIC:
+                if not self.take_burst():
+                    break
+                continue
             if magic not in (MAGIC, b"SCP2"):
                 del self.buffer[:1]
                 continue
@@ -693,6 +716,10 @@ class Scope(W.QWidget):
         sweep_button = W.QPushButton("Sine sweep")
         sweep_button.clicked.connect(self.sweep.show)
         self.generator.layout().itemAt(0).layout().addWidget(sweep_button)
+        self.burst_window = BurstWindow(self, volts)
+        burst_button = W.QPushButton("Burst")
+        burst_button.clicked.connect(self.burst_window.show)
+        self.generator.layout().itemAt(0).layout().addWidget(burst_button)
         controls = W.QHBoxLayout()
         layout.addLayout(controls)
         self.trigger = W.QCheckBox("Rising edge trigger")
