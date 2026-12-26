@@ -2,3 +2,4 @@ numpy
 pyserial
 PyQt6
 pyqtgraph
+matplotlib

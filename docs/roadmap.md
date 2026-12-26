@@ -48,6 +48,8 @@ The earlier Rev C plan aimed for 20 to 32 MS/s with a separate memory chip. This
 
 *How fast can it really take in parallel data?* This is the riskiest stage, so it comes before buying a converter.
 
+Wiring, steps and code: [stage 2 guide](stage2.md).
+
 - Program board 2 to count from 0 to 255 on eight pins, with a clock on a ninth.
 - Capture those pins straight into memory on board 1, using camera mode on I2S0. Espressif's [standard I2S driver](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32/api-reference/peripherals/i2s.html) does not cover this, so it is register-level code.
 - Start at 1 MHz, step up to 8 MHz, then go past it until errors appear.
