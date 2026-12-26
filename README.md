@@ -19,6 +19,7 @@ Measured so far on this pair of boards:
 
 - **DC accuracy:** scope readings within 5 mV of a multimeter at nine settings. [DC validation](docs/dc-validation.md)
 - **Loopback response:** 1.14% amplitude loss at 1 kHz relative to 10 Hz, over 39 captures. [Paired sweep](docs/paired-sweep.md)
+- **Parallel input:** one board read eight wires from the other at up to 13.33 MHz without errors. 20 MHz failed. [Stage 2](docs/stage2.md)
 
 ## Roadmap
 
