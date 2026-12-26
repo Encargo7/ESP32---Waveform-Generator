@@ -26,7 +26,7 @@ Every stage ends in a measurement, and the next one starts only when that test p
 
 | Stage | Build | Status |
 | ---: | --- | --- |
-| 1 | Push the built-in converter to its limit | Code in [PR 1](https://github.com/Encargo7/Bench32/pull/1), waiting for a bench run |
+| 1 | [Push the built-in converter to its limit](docs/stage1.md) | Code written, waiting for a bench run |
 | 2 | Link the two ESP32s with eight wires | Not started |
 | 3 | Faster waveform generator from a resistor ladder | Not started |
 | 4 | Homemade converter from comparators | Not started |
@@ -61,7 +61,7 @@ The voltage calibration belongs to this pair of boards. Other boards need their 
 | Path | Contents |
 | --- | --- |
 | [firmware/](firmware) | Receiver and generator sketches |
-| [desktop/](desktop) | PC scope app |
+| [desktop/](desktop) | PC scope app and the stage 1 test |
 | [tools/](tools) | Sweep comparison script |
 | [tests/](tests) | Desktop checks that need no boards |
 | [docs/](docs) | Roadmap and bench results |
