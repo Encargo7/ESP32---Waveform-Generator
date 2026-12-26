@@ -6,9 +6,31 @@ This branch starts from the [measured two-ESP32 prototype](https://github.com/En
 
 The classic ESP32 generator now reverses adjacent DAC table entries before DMA playback. Each 4000-byte descriptor contains 2000 expanded samples, so the pairs stay within descriptor boundaries. The receiver still averages adjacent ADC readings. Swapping two readings inside that same average would give the same result.
 
-In the [original firmware](https://github.com/Encargo7/Bench32/blob/ac4e724cfd1cdcdc1f8305172c0d8b59df9b2771/firmware/WaveformGenerator/WaveformGenerator.ino), a 1 kHz sine at 2 Vpp and 1.65 V offset produced periodic jumps in the loopback AC RMS display. The jumps stopped during the initial bench check with the generator change. This supports the ordering hypothesis. The precise clock drift and post-change frequency response have not been measured.
+In the [original firmware](https://github.com/Encargo7/Bench32/blob/ac4e724cfd1cdcdc1f8305172c0d8b59df9b2771/firmware/WaveformGenerator/WaveformGenerator.ino), a 1 kHz sine at 2 Vpp and 1.65 V offset produced periodic jumps in the loopback AC RMS display. The jumps stopped during the initial bench check with the generator change. This supports the ordering hypothesis. The clock drift has not been measured directly.
 
-**Next check:** repeat the paired sweep below with a fresh filename. Compare all three captures per tone, especially 800 Hz and 1 kHz. At 1 kHz the ideal average loses about 0.108 dB. Check the range across repeats as well as the median. The historical sweep remains the pre-change reference.
+### Paired sweep results
+
+At 1 kHz the averaged fundamental fell **1.14%** relative to 10 Hz after the change (0.70948 to 0.70139 V RMS), compared with **10.31%** before (0.70937 to 0.63620 V RMS). This measures relative loopback response. Absolute accuracy and the individual generator and receiver responses still need independent reference measurements.
+
+The table isolates the averaging effect by subtracting the first-word response from the averaged response after normalizing each to its own 10 Hz median. The largest absolute difference from the model after the change was **0.0079 dB** across the 13 displayed points.
+
+| Hz | Before (dB) | After (dB) | Ideal average (dB) |
+| ---: | ---: | ---: | ---: |
+| 10 | 0.0000 | 0.0000 | 0.0000 |
+| 20 | 0.0002 | -0.0005 | 0.0000 |
+| 50 | -0.0007 | 0.0008 | -0.0003 |
+| 100 | -0.0082 | -0.0011 | -0.0011 |
+| 200 | -0.0012 | -0.0014 | -0.0043 |
+| 300 | -0.0090 | -0.0081 | -0.0096 |
+| 400 | -0.1424 | -0.0158 | -0.0171 |
+| 500 | -0.2362 | -0.0281 | -0.0268 |
+| 600 | -0.0329 | -0.0343 | -0.0386 |
+| 700 | -0.0496 | -0.0499 | -0.0526 |
+| 800 | -0.5960 | -0.0655 | -0.0688 |
+| 900 | -0.7626 | -0.0819 | -0.0871 |
+| 1000 | -0.9535 | -0.0997 | -0.1076 |
+
+Source data came from the original paired CSV and the corrected run’s on-screen summary, with three captures per tone. The app blocked the second export because a companion file already existed. Only the post-change medians were available for comparison, so the spread across repeats remains unverified. Save under a fresh filename to retain the capture data.
 
 ## Run the paired ADC experiment
 
@@ -46,7 +68,7 @@ Each curve uses its own 10 Hz reference. A positive change at 1 kHz means the ne
 
 ## Build and test in stages
 
-1. **Isolate the existing loss.** Repeat the paired-sample averaging test proposed in the sweep report. Check GPIO34 with a reference scope so generator roll-off can be separated from receiver error.
+1. **Verify the analog response.** The paired sweep above accounts for most of the observed change at 1 kHz. Check GPIO34 with a reference scope so generator roll-off can be separated from receiver error.
 2. **Prove digital capture first.** Feed a known counter pattern into an 8-bit FIFO. Start at a low write clock and check for missing, repeated or reordered bytes after each burst. Record overflow flags. Stop writes before reading for the first prototype.
 3. **Add the external ADC.** Target one 8-bit channel at 20 MS/s, then try 32 MS/s. Choose the ADC, clock and FIFO together after checking voltage levels, clock edges, setup and hold times, and ESP32 pin availability. At one byte per sample, 32 KiB stores 1.6384 ms at 20 MS/s or 1.024 ms at 32 MS/s. Measure dead time between bursts.
 4. **Validate the analog input.** Design input protection, scaling, bias and an anti-alias filter for the selected ADC. Sweep with a calibrated lab source to test the 2–5 MHz bandwidth goal. Measure the −3 dB point and clipping separately. Keep the original generator for low-frequency comparisons.
