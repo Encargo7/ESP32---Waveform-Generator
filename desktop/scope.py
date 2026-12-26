@@ -4,6 +4,7 @@ Requires firmware/Receiver/Receiver.ino on the receiving ESP32.
 Optional generator controls use firmware/WaveformGenerator/WaveformGenerator.ino.
 """
 import sys
+from pathlib import Path
 import csv
 import binascii
 import time
@@ -46,6 +47,8 @@ class Samples:
     """Reassemble binary frames across USB reads, including after a port reset."""
     def __init__(self):
         self.values = deque(maxlen=8192)
+        self.first = deque(maxlen=8192)
+        self.paired = None
         self.buffer = bytearray()
         self.expected = None
         self.gaps = 0
@@ -58,26 +61,42 @@ class Samples:
     def feed(self, data):
         self.buffer.extend(data)
         while len(self.buffer) >= FRAME:
-            offset = self.buffer.find(MAGIC)
+            offset = self.buffer.find(b"SCP")
             if offset < 0:
                 del self.buffer[:-3]
                 break
             del self.buffer[:offset]
-            if len(self.buffer) < FRAME:
+            if len(self.buffer) < 4:
                 break
-            body = self.buffer[4:FRAME-2]
-            crc = int.from_bytes(self.buffer[FRAME-2:FRAME], "little")
+            magic = self.buffer[:4]
+            if magic not in (MAGIC, b"SCP2"):
+                del self.buffer[:1]
+                continue
+            paired = magic == b"SCP2"
+            length = FRAME + (2 * BLOCK if paired else 0)
+            if len(self.buffer) < length:
+                break
+            body = self.buffer[4:length-2]
+            crc = int.from_bytes(self.buffer[length-2:length], "little")
             if binascii.crc_hqx(body, 0xffff) != crc:
                 del self.buffer[:1]
                 continue
-            del self.buffer[:FRAME]
+            del self.buffer[:length]
             seq = int.from_bytes(body[:2], "little")
-            if self.expected is not None and seq != self.expected:
+            gap = self.expected is not None and seq != self.expected
+            if gap:
                 self.gaps += 1
-                self.values.clear()  # Never join two unrelated waveform segments.
+            if gap or self.paired != paired:
+                self.values.clear()
+                self.first.clear()
+            self.paired = paired
             self.received += BLOCK
             self.expected = (seq + 1) % 65536
-            self.values.extend(np.frombuffer(body, dtype="<u2", offset=2).tolist())
+            words = np.frombuffer(body, dtype="<u2", offset=2)
+            if paired:
+                self.first.extend(words[::2].tolist())
+                words = (words[::2] + words[1::2] + 1) // 2
+            self.values.extend(words.tolist())
             self.last = time.monotonic()
             if self.start is None:
                 self.start = self.last
@@ -381,6 +400,8 @@ class Generator(W.QWidget):
 
 
 SWEEP_HZ = (10, 20, 50, 100, 200, 500, 1000)
+PAIR_HZ = (10, 20, 50, 100, *range(200, 1001, 100))
+PAIR_COLUMNS = ("First H1 RMS", "First rel dB", "Avg − first dB", "Model dB")
 SWEEP_COLUMNS = ("Set Hz", "Read Hz", "H1 V RMS", "AC V RMS", "DC V", "Δ dB vs 10 Hz", "THD H2–4 %")
 
 
@@ -408,6 +429,8 @@ class Sweep(W.QDialog):
         self.resize(900, 450)
         layout = W.QVBoxLayout(self)
         layout.addWidget(W.QLabel("Generator → receiver    •    Sine    /    2 Vpp    /    1.65 V offset    /    3 captures per frequency"))
+        self.diagnostic = W.QCheckBox("Compare ADC pairs • Rev C receiver • about 36 seconds")
+        layout.addWidget(self.diagnostic)
         self.table = W.QTableWidget(len(SWEEP_HZ), len(SWEEP_COLUMNS))
         self.table.setHorizontalHeaderLabels(SWEEP_COLUMNS)
         self.table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
@@ -416,7 +439,7 @@ class Sweep(W.QDialog):
         self.table.setStyleSheet("QHeaderView::section {background:#20334a; color:#c8e5ff; padding:6px;} QTableWidget {gridline-color:#20334a;}")
         layout.addWidget(self.table)
         layout.addWidget(W.QLabel("Medians • Relative level uses the fundamental. THD includes harmonics 2–4 only."))
-        self.note = W.QLabel("Connect both boards. Start temporarily changes the generator for about 20 seconds.")
+        self.note = W.QLabel("Start temporarily changes the generator. Normal sweep takes about 20 seconds.")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         row = W.QHBoxLayout()
@@ -436,8 +459,16 @@ class Sweep(W.QDialog):
         self.reset_table()
 
     def reset_table(self):
+        self.pairs = self.diagnostic.isChecked()
+        self.targets = PAIR_HZ if self.pairs else SWEEP_HZ
+        self.columns = SWEEP_COLUMNS + (PAIR_COLUMNS if self.pairs else ())
+        self.details = []
         self.table.clearContents()
-        for i, hz in enumerate(SWEEP_HZ):
+        self.table.setColumnCount(len(self.columns))
+        self.table.setHorizontalHeaderLabels(self.columns)
+        self.table.setRowCount(len(self.targets))
+        self.table.horizontalHeader().setMinimumSectionSize(105)
+        for i, hz in enumerate(self.targets):
             self.table.setItem(i, 0, W.QTableWidgetItem(str(hz)))
         self.rows = []
 
@@ -449,16 +480,23 @@ class Sweep(W.QDialog):
             return
         self.original = g.confirmed
         self.reset_table()
+        self.diagnostic.setEnabled(False)
+        self.refresh = 0
         self.start_button.setEnabled(False)
         self.save_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         for widget in (s.connect_button, s.pause, g):
             widget.setEnabled(False)
         self.tick.start(40)
-        self.next_tone()
+        if self.pairs:
+            self.phase = "pair_check"
+            self.deadline = time.monotonic() + 3
+            self.note.setText("Waiting for paired samples…")
+        else:
+            self.next_tone()
 
     def next_tone(self):
-        self.target = SWEEP_HZ[len(self.rows)]
+        self.target = self.targets[len(self.rows)]
         self.captures = []
         self.phase = "ack"
         self.note.setText(f"Setting {self.target} Hz…")
@@ -476,6 +514,19 @@ class Sweep(W.QDialog):
                 self.finish(self.reason + " Previous settings restored.")
             elif now > self.deadline:
                 self.finish("Restore unconfirmed. Check generator settings.")
+            return
+        if self.pairs and s.device is not None and now >= self.refresh:
+            try:
+                s.device.write(b"P")
+            except OSError:
+                self.restore("Receiver write failed.")
+                return
+            self.refresh = now + 1
+        if self.phase == "pair_check":
+            if s.device is None or now > self.deadline:
+                self.finish("No paired frames. Flash the Rev C receiver and reconnect.")
+            elif s.samples.paired:
+                self.next_tone()
             return
         if s.device is None or now > self.deadline:
             self.restore(f"Stopped at {self.target} Hz. Check signal, ports and frame gaps.")
@@ -502,19 +553,38 @@ class Sweep(W.QDialog):
         point = sweep_point(s.samples.values, self.target)
         if point is None:
             return
+        if self.pairs:
+            if not s.samples.paired or len(s.samples.first) < FFT_N:
+                return
+            single = sweep_point(s.samples.first, self.target)
+            if single is None:
+                return
+            point = (*point, single[1])
         self.captures.append(point)
         if len(self.captures) < 3:
             return
-        hz, h1, ac, dc, thd = np.median(self.captures, axis=0)
+        medians = np.median(self.captures, axis=0)
+        hz, h1, ac, dc, thd = medians[:5]
         if not self.rows:
             self.reference = h1
         relative = 20*np.log10(h1/self.reference)
         row = [str(self.target), f"{hz:.3f}", f"{h1:.5f}", f"{ac:.5f}",
                f"{dc:.5f}", f"{relative:+.3f}", f"{thd:.3f}"]
+        if self.pairs:
+            first = medians[5]
+            if not self.rows:
+                self.first_ref = first
+            first_db = 20*np.log10(first/self.first_ref)
+            model = 20*np.log10(np.cos(np.pi*self.target/(2*RATE)) /
+                                np.cos(np.pi*self.targets[0]/(2*RATE)))
+            row.extend([f"{first:.6f}", f"{first_db:+.4f}",
+                        f"{relative-first_db:+.4f}", f"{model:+.4f}"])
+            for number, capture in enumerate(self.captures, 1):
+                self.details.append((self.target, number, capture[0], capture[1], capture[5]))
         for col, value in enumerate(row):
             self.table.setItem(len(self.rows), col, W.QTableWidgetItem(value))
         self.rows.append(row)
-        if len(self.rows) == len(SWEEP_HZ):
+        if len(self.rows) == len(self.targets):
             self.restore("Sweep complete.")
         else:
             self.next_tone()
@@ -534,6 +604,13 @@ class Sweep(W.QDialog):
 
     def finish(self, message):
         self.tick.stop()
+        self.diagnostic.setEnabled(True)
+        if self.pairs and self.scope.device is not None:
+            try:
+                self.scope.device.write(b"N")
+            except OSError:
+                message += " Receiver will revert automatically."
+
         self.original = None
         for widget in (self.scope.connect_button, self.scope.pause, self.gen):
             widget.setEnabled(True)
@@ -552,12 +629,23 @@ class Sweep(W.QDialog):
         path, _ = W.QFileDialog.getSaveFileName(self, "Save measurements", "esp32-sweep.csv", "CSV (*.csv)")
         if path:
             try:
+                if self.details and Path(path).with_suffix(".captures.csv").exists():
+                    self.note.setText("Capture file already exists. Choose a new CSV name.")
+                    return
                 with open(path, "w", newline="", encoding="utf-8-sig") as out:
                     writer = csv.writer(out)
-                    writer.writerow((*SWEEP_COLUMNS, "Sine Vpp set", "Offset V set", "Captures per median"))
+                    writer.writerow((*self.columns, "Sine Vpp set", "Offset V set", "Captures per median"))
                     for row in self.rows:
                         writer.writerow([*row, 2.0, 1.65, 3])
-                self.note.setText(f"Saved {len(self.rows)} measurements to {path}")
+                message = f"Saved {len(self.rows)} measurements to {path}"
+                if self.details:
+                    detail = Path(path).with_suffix(".captures.csv")
+                    with detail.open("x", newline="", encoding="utf-8-sig") as out:
+                        writer = csv.writer(out)
+                        writer.writerow(("Set Hz", "Capture", "Read Hz", "Average H1 RMS", "First H1 RMS"))
+                        writer.writerows(self.details)
+                    message += f" and {detail.name}"
+                self.note.setText(message)
             except OSError as error:
                 self.note.setText(str(error))
 
@@ -705,7 +793,7 @@ class Scope(W.QWidget):
             self.disconnect()
             return
         try:
-            self.device = serial.Serial(self.port.text().strip(), 921600, timeout=0)
+            self.device = serial.Serial(self.port.text().strip(), 921600, timeout=0, write_timeout=0.2)
         except (OSError, ValueError) as error:
             self.status.setText(f"Cannot open port. Close other serial apps and check the port. {error}")
             return

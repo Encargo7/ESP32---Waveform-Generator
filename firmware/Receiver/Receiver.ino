@@ -58,14 +58,36 @@ void loop() {
     return;
   }
 
-  // Little-endian words: "SCP1", sequence, 128 readings, CRC of sequence + readings.
-  uint16_t frame[BLOCK + 4] = {0x4353, 0x3150, frameNumber++};
-  for (size_t i = 0; i < BLOCK; ++i) {
-    // Classic ESP32 type 1 records hold channel in the upper four bits.
-    uint16_t a = rawSamples[2*i] & 0xfff;
-    uint16_t b = rawSamples[2*i + 1] & 0xfff;
-    frame[i+3] = (a + b + 1) / 2;
+  // A short lease returns to the legacy stream if the viewer disconnects.
+  static bool pairs = false;
+  static uint32_t requested = 0;
+  while (Serial.available()) {
+    int cmd = Serial.read();
+    if (cmd == 'P') {
+      pairs = true;
+      requested = millis();
+    } else if (cmd == 'N') {
+      pairs = false;
+    }
   }
-  frame[BLOCK+3] = frameCRC(reinterpret_cast<uint8_t*>(&frame[2]), 2*(BLOCK+1));
-  Serial.write(reinterpret_cast<uint8_t*>(frame), sizeof(frame));
+  if (uint32_t(millis() - requested) >= 3000) pairs = false;
+
+  // SCP1 = 128 rounded averages. SCP2 = 128 pairs in DMA buffer order.
+  uint16_t frame[2 * BLOCK + 4];
+  frame[0] = 0x4353;
+  frame[1] = pairs ? 0x3250 : 0x3150;
+  frame[2] = frameNumber++;
+  const size_t count = pairs ? 2 * BLOCK : BLOCK;
+  for (size_t i = 0; i < BLOCK; ++i) {
+    const uint16_t a = rawSamples[2*i] & 0xfff;
+    const uint16_t b = rawSamples[2*i + 1] & 0xfff;
+    if (pairs) {
+      frame[3+2*i] = a;
+      frame[4+2*i] = b;
+    } else {
+      frame[3+i] = (a + b + 1) / 2;
+    }
+  }
+  frame[count+3] = frameCRC(reinterpret_cast<uint8_t*>(&frame[2]), 2*(count+1));
+  Serial.write(reinterpret_cast<uint8_t*>(frame), 2*(count+4));
 }

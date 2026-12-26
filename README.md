@@ -2,6 +2,28 @@
 
 This branch starts from the [measured two-ESP32 prototype](https://github.com/Encargo7/ESP32---Waveform-Generator/tree/3e55986d3eb0e5f6ca39703bbbd998ae9b84d172). The existing receiver, generator and desktop app still run the baseline design. The external ADC, capture memory and new analog circuit are proposed experiments. No Rev C hardware has been validated.
 
+## Run the paired ADC experiment
+
+**Implemented on this branch.** Start with the existing two classic ESP32 boards. This test needs no external ADC or new PCB. It measures how much the receiver's adjacent-sample averaging changes sine amplitude.
+
+1. Use the existing low-voltage loopback only. With power off, connect generator GPIO25 through 1 kΩ to receiver GPIO34 and join grounds. Disconnect other signal sources. Use the existing generator firmware and flash [Receiver.ino](firmware/Receiver/Receiver.ino) from this branch to the receiver only.
+2. Close serial monitors. From the repository root run `python -m pip install pyserial numpy pyqtgraph PyQt6`, then `python desktop/scope.py`. Connect SCOPE and GEN to their respective ports and wait for live data.
+3. Open **Sine sweep**, check **Compare ADC pairs**, and select **Start sweep**. Leave both boards connected for about 36 seconds. The sweep requests a 2 Vpp sine at 1.65 V offset and restores the previous generator settings on completion. If restoration fails, check the output manually.
+4. Choose **Save CSV** with a fresh filename, for example `pairs.csv`. The summary has 13 frequencies. The companion `pairs.captures.csv` stores 39 individual measurement results, three per tone. Keep both. An interrupted run can save completed tones only.
+5. Run `python rev_c/compare_sweep.py pairs.csv` to compare the averaged path with the original seven points. To isolate the averaging effect within this run, inspect **Avg − first dB** against **Model dB** in the summary.
+
+### How to read the result
+
+Each 0.8 s capture yields two 10 kS/s traces from identical pairs of 20 kS/s readings. The average path rounds in ADC counts before voltage calibration. The diagnostic path takes the first word of each DMA pair. Its order in physical time is unverified. Skipping averaging changes aliasing, so use this comparison only with a known sine. The live trace continues to show the average.
+
+The app takes the median H1 amplitude of three captures per path and normalizes each path to its own 10 Hz median. An ideal two-point average predicts about −0.108 dB at 1 kHz relative to the first-word path. If the measured difference agrees, the remaining loopback loss needs an independent measurement at GPIO34. Compare the three repeats before interpreting small differences. This comparison cannot determine absolute accuracy or isolate the generator response by itself.
+
+### Compatibility and tests
+
+Normal mode uses the existing SCP1 stream. A single ASCII P requests SCP2 for three seconds, renewed once per second during diagnostics. N ends the lease. SCP2 contains a little-endian 16-bit sequence number, 256 little-endian 12-bit readings in 16-bit words, then the existing CRC over sequence and data. The viewer clears sample history on format changes and sequence gaps. Legacy receivers continue to support the normal sweep.
+
+Run `python -m unittest discover -s rev_c -v` for synthetic desktop checks without serial devices. Hardware timing, analog response and sustained USB throughput still require a bench run.
+
 ## Reproduce the baseline
 
 The [receiver](firmware/Receiver/Receiver.ino) feeds [the desktop app](desktop/scope.py) at 10 kS/s. The [generator](firmware/WaveformGenerator/WaveformGenerator.ino) runs on a second board. The [loopback sweep](docs/sine-sweep.md) measured −0.951 dB at 1 kHz relative to 10 Hz. This includes the generator, receiver and processing. The sweep never reached −3 dB.
