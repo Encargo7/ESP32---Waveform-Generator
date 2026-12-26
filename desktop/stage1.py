@@ -90,8 +90,14 @@ class Receiver:
             return None
         return self.samples.burst
 
+    def restart_stream(self):
+        """Drop samples that arrived earlier, such as while the generator changed."""
+        self.port.reset_input_buffer()
+        self.samples = scope.Samples()
+
     def live(self, hz):
         """One 0.8 s capture from the live stream, measured like the sine sweep."""
+        self.restart_stream()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             self.samples.values.clear()
@@ -322,9 +328,12 @@ def main(argv=None):
     complete = report(rows, summary, repeats)
     try:
         plot(summary, f"{args.out}.png")
-        print(f"\nSaved {args.out}.csv, {args.out}.bursts.csv and {args.out}.png")
     except ImportError:
-        print("\nSaved the CSV files. For the chart, run: python -m pip install matplotlib")
+        print("\nNo chart. To get one, run: python -m pip install matplotlib")
+    print("\nSaved:")
+    for path in outputs:
+        if path.exists():
+            print(f"  {path.resolve()}")
     return 0 if complete else 1
 
 

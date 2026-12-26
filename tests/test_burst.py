@@ -85,6 +85,9 @@ class ScopePort:
     def __init__(self, bench):
         self.bench, self.queue = bench, b"boot text\n"
 
+    def reset_input_buffer(self):
+        self.queue = b""
+
     def write(self, data):
         rate, count, _ = map(int, data[1:].split())
         self.queue += self.bench.burst(rate, count)
@@ -196,8 +199,18 @@ class Stage1Tests(unittest.TestCase):
         self.assertEqual(rows[0]["New readings per s"], "")
         self.assertEqual(bench.settings, (1, 25, 1000, 1500))
         self.assertTrue(Path(f"{self.out}.repeat.csv").exists())
+        self.assertIn(str(Path(f"{self.out}.png").resolve()), text)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             stage1.main(["--out", str(self.out)])
+
+    def test_live_capture_ignores_older_samples(self):
+        bench = Bench()
+        port = ScopePort(bench)
+        rx = stage1.Receiver(port)
+        bench.settings = stage1.STEADY
+        port.queue = b"".join(bench.live() for _ in range(12))  # 0.15 s of the old signal
+        bench.settings = (0, 900, 2000, 1650)
+        self.assertAlmostEqual(rx.live(900)[1], 0.7071, delta=0.008)
 
     def test_lost_burst_fails(self):
         bench = Bench(lose=[7])

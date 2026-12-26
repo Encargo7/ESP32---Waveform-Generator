@@ -26,7 +26,7 @@ Every stage ends in a measurement, and the next one starts only when that test p
 
 | Stage | Build | Status |
 | ---: | --- | --- |
-| 1 | [Push the built-in converter to its limit](docs/stage1.md) | Code written, waiting for a bench run |
+| 1 | [Push the built-in converter to its limit](docs/stage1.md) | Speed test passed: about 250,000 new readings per second. 900 Hz check to repeat |
 | 2 | Link the two ESP32s with eight wires | Not started |
 | 3 | Faster waveform generator from a resistor ladder | Not started |
 | 4 | Homemade converter from comparators | Not started |

@@ -2,7 +2,26 @@
 
 Question: how fast can the ESP32's own converter sample before its readings stop being useful?
 
-**Status:** the code compiles for Arduino-ESP32 4.0.0 and 3.3.13. The PC side passes tests against simulated boards. Nothing here has been measured on the real boards.
+**Answer so far:** about 250,000 new readings per second. Memory can be filled at 2 MS/s without losses, but above roughly 250 kS/s the converter only repeats readings it already took.
+
+## Results
+
+First full run on the two boards, 25 December 2026, with the converter clock at the driver's default:
+
+| Rate set | Rate measured | Lost bursts | 1 kHz error vs 10 kS/s | Noise | New readings per second |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 kS/s | 10,000 | 0 of 100 | reference | 1.5 mV | not measurable |
+| 100 kS/s | 100,000 | 0 of 100 | −0.34% | 1.6 mV | 97,677 |
+| 500 kS/s | 500,000 | 0 of 100 | −0.35% | 1.6 mV | 247,884 |
+| 1 MS/s | 1,000,000 | 0 of 100 | −0.35% | 1.6 mV | 249,507 |
+| 2 MS/s | 2,000,000 | 0 of 100 | −0.34% | 1.5 mV | 253,228 |
+
+- **Pass test:** met. No losses in 500 bursts, and every rate is within 2%.
+- **Speed limit:** the plateau matches a 5 MHz converter clock and 20 clocks per reading, which gives exactly 250,000. The 20 is inferred from this result, not taken from a datasheet.
+- **Amplitude:** the −0.35% is close to the −0.41% expected from the generator's own steps, so little of it comes from the converter.
+- **Usable range:** a 1 kHz sine still measures correctly at 2 MS/s because it changes slowly. Repeated readings add no detail to fast signals, so treat 250 kS/s as the real limit.
+
+**Still open:** the 900 Hz live-stream check spread by 24.0 mV (3.42%) over 10 captures, against 3.3 mV (0.47%) at 1 kHz. That version of the script could mix samples from before the generator changed into the first capture. In a simulation, about 0.14 s of the old steady voltage lowers a 900 Hz reading by 3.6%, while a single slipped sample lowers it by 1.3% at most. The script now drops old samples first, so this check needs repeating.
 
 ## Run it
 
@@ -34,7 +53,7 @@ It writes `stage1.csv` (one row per rate), `stage1.bursts.csv` (every burst), `s
 
 - **1 kHz error.** Expect about −0.4% at 100 kS/s and above even with a perfect converter. The generator's DAC holds each value for 50 µs, and fast bursts see those steps. The 10 kS/s bursts do not.
 - **Noise.** Measured on a steady voltage, because on the sine those DAC steps would be counted as noise.
-- **New readings per second.** The rate you set is how often memory is filled. If the converter is slower, the same reading is stored again. This column estimates how many readings are really new. Espressif's driver clocks the converter at 80 MHz / 16 = 5 MHz, and a 12-bit conversion needs more than 12 of those clocks, so I expect this to level off somewhere below 400,000 per second. That is a prediction to test. It cannot be estimated at 10 kS/s, where every second reading is skipped.
+- **New readings per second.** The rate you set is how often memory is filled. If the converter is slower, the same reading is stored again. This column estimates how many readings are really new. Espressif's driver clocks the converter at 80 MHz / 16 = 5 MHz, and a 12-bit conversion needs more than 12 of those clocks, so this was expected to level off somewhere below 400,000 per second. It cannot be estimated at 10 kS/s, where every second reading is skipped.
 - **Measured rate.** Timed on the ESP32 with its own clock, to about 0.1% at 2 MS/s.
 - **Start retries.** ESP-IDF 6.1.1 sometimes starts the converter without any data arriving ([issue 19628](https://github.com/espressif/esp-idf/issues/19628)). The receiver detects this and tries again, for bursts and for the live stream. Retries are not losses.
 
