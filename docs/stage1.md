@@ -8,7 +8,7 @@ Question: how fast can the ESP32's own converter sample before its readings stop
 
 1. Use the existing loopback with power off while wiring: generator GPIO25 through 1 kΩ to receiver GPIO34, grounds joined, nothing else connected.
 2. Flash [Receiver.ino](../firmware/Receiver/Receiver.ino) to the receiver board (ESP32 Dev Module). The generator firmware has not changed.
-3. Install the PC packages: `python -m pip install pyserial numpy pyqtgraph PyQt6 matplotlib`
+3. Install the PC packages: `python -m pip install -r requirements.txt`
 4. Quick look: run `python desktop/scope.py`, connect SCOPE and GEN, set a 1 kHz sine, open **Burst** and press **Capture**. You should see a clean sine.
 5. Close the app, then run the full test from the repository root, with your own ports:
 
@@ -61,4 +61,4 @@ Flags: 1 memory overflow, 2 late interrupt, 4 wrong pin, 8 converter did not sta
 
 The ESP32's DMA stores each pair of readings with the later one first. The PC swaps them back, and the test checks that assumption on the 100 kS/s bursts. At 10 kS/s the receiver runs at the driver's 20 kS/s minimum and keeps every second reading. It does not average them as the live stream does, because averaging lowers a 1 kHz sine by 1.2%.
 
-Run `python -m unittest discover -s rev_c -v` for the desktop checks without any boards.
+Run `python -m unittest discover -s tests -v` for the desktop checks without any boards.

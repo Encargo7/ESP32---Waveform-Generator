@@ -452,7 +452,7 @@ class Sweep(W.QDialog):
         self.resize(900, 450)
         layout = W.QVBoxLayout(self)
         layout.addWidget(W.QLabel("Generator → receiver    •    Sine    /    2 Vpp    /    1.65 V offset    /    3 captures per frequency"))
-        self.diagnostic = W.QCheckBox("Compare ADC pairs • Rev C receiver • about 36 seconds")
+        self.diagnostic = W.QCheckBox("Compare ADC pairs • about 36 seconds")
         layout.addWidget(self.diagnostic)
         self.table = W.QTableWidget(len(SWEEP_HZ), len(SWEEP_COLUMNS))
         self.table.setHorizontalHeaderLabels(SWEEP_COLUMNS)
@@ -547,7 +547,7 @@ class Sweep(W.QDialog):
             self.refresh = now + 1
         if self.phase == "pair_check":
             if s.device is None or now > self.deadline:
-                self.finish("No paired frames. Flash the Rev C receiver and reconnect.")
+                self.finish("No paired frames. Flash the current Receiver.ino and reconnect.")
             elif s.samples.paired:
                 self.next_tone()
             return

@@ -1,6 +1,6 @@
 """Stage 1 test: how fast is the ESP32's built-in converter still usable?
 
-    python -m pip install pyserial numpy pyqtgraph PyQt6 matplotlib
+    python -m pip install -r requirements.txt
     python desktop/stage1.py --scope COM7 --gen COM6
 
 Close scope.py and any serial monitor first. Wiring is the usual loopback:
