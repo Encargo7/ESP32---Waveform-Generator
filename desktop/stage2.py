@@ -37,7 +37,7 @@ COUNTER_VERSION = "2"                          # From LinkCounter.ino's reply to
 MAGIC = b"LNK1"
 # Matches Header in firmware/LinkReceiver/LinkReceiver.ino.
 HEADER = struct.Struct("<4sHHIIIHH")
-FLAGS = {1: "no clock arrived", 2: "memory transfer error", 4: "input buffer filled up"}
+FLAGS = {1: "capture never finished, no usable clock", 2: "memory transfer error", 4: "input buffer filled up"}
 
 
 class TestError(Exception):

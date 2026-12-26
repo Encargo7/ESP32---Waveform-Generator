@@ -1,0 +1,10 @@
+﻿Clock set Hz,Clock measured Hz,Setup used,Clean setups of 4,count bursts,count bad bursts,count samples,count wrong values,count breaks,noise bursts,noise bad bursts,noise samples,noise wrong values,noise breaks,Problems
+1000000.0,1000000.0,"rising edge, layout 1",4,100,0,819200,0,0,100,0,819200,0,0,
+2000000.0,2000000.0,"rising edge, layout 1",4,100,0,819200,0,0,100,0,819200,0,0,
+4000000.0,4000000.0,"rising edge, layout 1",4,100,0,819200,0,0,100,0,819200,0,0,
+5000000.0,4997578.692493946,"rising edge, layout 1",4,100,0,819200,0,0,100,0,819200,0,0,
+6666666.666666667,6663438.256658596,"rising edge, layout 1",4,100,0,819200,0,0,100,0,819200,0,0,
+8000000.0,8000000.0,"rising edge, layout 1",4,100,0,819200,0,0,100,0,819200,0,0,
+10000000.0,10007272.727272728,"rising edge, layout 1",4,100,0,819200,0,0,100,0,819200,0,0,
+13333333.333333334,13337641.357027464,"rising edge, layout 3",1,100,0,819200,0,0,100,0,819200,0,0,
+20000000.0,,"rising edge, layout 3",0,100,100,0,0,0,100,100,0,0,0,no clock arrived

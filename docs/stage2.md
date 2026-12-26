@@ -4,7 +4,39 @@ Question: how fast can an ESP32 really take in eight bits at a time?
 
 One board puts a new value on eight wires at every clock tick. The other stores those wires straight into memory, and the PC checks every value. This is how the ESP32 will read the external converter from stage 6 on.
 
-**Status:** not run on the boards yet. No speed below is a result.
+**Answer so far:** at least 13.33 MHz, with no errors. That is above the 8 MHz this project needs and the 8 MHz Espressif rates it for. 20 MHz did not work, and nothing in between was tried.
+
+## Results
+
+Full run on the two boards, 26 December 2026. The clock and data 0 to 3 went through 47 Ω, data 4 to 7 through 100 Ω.
+
+| Clock | Bad bursts, counting | Bad bursts, random-looking | Clean setups of 4 |
+| ---: | ---: | ---: | ---: |
+| 1, 2, 4, 5, 6.67 MHz | 0 of 100 each | 0 of 100 each | 4 |
+| 8 MHz | 0 of 100 | 0 of 100 | 4 |
+| 10 MHz | 0 of 100 | 0 of 100 | 4 |
+| 13.33 MHz | 0 of 100 | 0 of 100 | 1 |
+| 20 MHz | 100 of 100 | 100 of 100 | 0 |
+
+- **Pass test:** met. At 8 MHz all 200 bursts were perfect, which is 1.6 million values.
+- **Margin at 8 MHz:** good. Both clock edges and both memory layouts were clean, and still were at 10 MHz.
+- **13.33 MHz is the edge of what works.** Only the rising edge with layout 3 was clean. Layout 3 stores one sample per memory word, so it needs twice the memory.
+- **Layout 1 stops working between 10 and 13.33 MHz.** In most failed bursts, almost exactly half the values were wrong, and the error counts fit one value of every pair being replaced by its neighbour. Such a regular fault points to timing inside the chip rather than noise on the wires.
+- **GPIO5 rests high** because of a part on one of the boards. It caused no errors.
+
+![Share of perfect bursts at each clock speed](../results/stage2/stage2.png)
+
+Full data: [summary](../results/stage2/stage2.csv), [every burst](../results/stage2/stage2.bursts.csv).
+
+### What 20 MHz shows
+
+The files say "no clock arrived". That wording claims too much. What the receiver saw is that its memory had not filled after 50 ms, when 8,192 values at 20 MHz take about 0.4 ms.
+
+- **It shows** that this pair of boards, sketches and wires does not work at 20 MHz, in any of the four setups.
+- **It does not show which part failed.** The sending board may not produce a 20 MHz clock at this setting, the clock may be too weak after the wire and resistor, or the receiver's input may not follow it. Nobody has measured the clock pin.
+- **It does not show the exact limit**, which lies somewhere between 13.33 and 20 MHz.
+
+The planned converter runs at 8 MHz, so this does not affect the design.
 
 ## Wiring
 
@@ -76,7 +108,7 @@ It writes `stage2.csv` (one row per speed), `stage2.bursts.csv` (every burst) an
 | Errors spread over all wires at high speed | Clock ringing, or the limit of the chip |
 | "Setups clean" drops from 4 to 1 or 2 | Little timing margin left, even if the test still passes |
 | Breaks above 0 | Values were missing or repeated, not just misread |
-| "No clock arrived" | The clock wire, or the sending board restarted |
+| "Capture never finished" | No usable clock: the clock wire, a sending board that restarted, or a speed that is too high |
 | Every burst bad at every speed with good wiring | Probably the code, not the wires |
 
 ## How it works
@@ -99,6 +131,6 @@ Request: `CAP <count> <layout> <edge>` and a newline. Count is even, up to 8192.
 | count | One byte per sample |
 | 4 | CRC-32 of everything after `LNK1`, same as Python's `zlib.crc32` |
 
-Flags: 1 no clock, 2 memory transfer error, 4 input buffer filled up.
+Flags: 1 capture never finished, 2 memory transfer error, 4 input buffer filled up.
 
 Run `python -m unittest tests.test_stage2 -v` for the checks that need no boards.
