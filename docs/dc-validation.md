@@ -6,7 +6,7 @@ The scope mean was **1–2 mV below the multimeter** at four DC settings held ou
 
 The generator drove GPIO34 on the receiver from GPIO25 through 1 kΩ with a shared ground. With amplitude set to 0 Vpp, the multimeter measured DC voltage from GPIO34 to receiver ground. Each scope reading is the displayed mean of the latest 2,000 samples, about 200 ms at the nominal 10 kS/s rate.
 
-[Scope software used for this test](../desktop/scope.py) · Calibration revision [6fd5587](https://github.com/Encargo7/ESP32---Waveform-Generator/commit/6fd5587f3f183bace9166e823ac9f0bff5ccb1c3)
+[Scope software used for this test](../desktop/scope.py) · Calibration revision [6fd5587](https://github.com/Encargo7/Bench32/commit/6fd5587f3f183bace9166e823ac9f0bff5ccb1c3)
 
 | Offset setting (V) | Meter (V) | Scope mean (V) | Scope − meter (mV) | Meter − setting (mV) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -23,7 +23,7 @@ The largest difference from the requested output occurred at 2.70 V. The meter m
 
 ## Generator calibration check
 
-The [generator correction](https://github.com/Encargo7/ESP32---Waveform-Generator/commit/fc6edfd532b8fd4593bc9f3b01652ce0e8c9e901) used 11 earlier meter readings. These five additional DC settings were held out of both calibration tables.
+The [generator correction](https://github.com/Encargo7/Bench32/commit/fc6edfd532b8fd4593bc9f3b01652ce0e8c9e901) used 11 earlier meter readings. These five additional DC settings were held out of both calibration tables.
 
 | Offset setting (V) | Meter (V) | Scope mean (V) | Scope − meter (mV) | Meter − setting (mV) |
 | ---: | ---: | ---: | ---: | ---: |
