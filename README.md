@@ -2,11 +2,19 @@
 
 This branch starts from the [measured two-ESP32 prototype](https://github.com/Encargo7/ESP32---Waveform-Generator/tree/3e55986d3eb0e5f6ca39703bbbd998ae9b84d172). The existing receiver, generator and desktop app still run the baseline design. The external ADC, capture memory and new analog circuit are proposed experiments. No Rev C hardware has been validated.
 
+## Generator sample order • bench update
+
+The classic ESP32 generator now reverses adjacent DAC table entries before DMA playback. Each 4000-byte descriptor contains 2000 expanded samples, so the pairs stay within descriptor boundaries. The receiver still averages adjacent ADC readings. Swapping two readings inside that same average would give the same result.
+
+In the [original firmware](https://github.com/Encargo7/Bench32/blob/ac4e724cfd1cdcdc1f8305172c0d8b59df9b2771/firmware/WaveformGenerator/WaveformGenerator.ino), a 1 kHz sine at 2 Vpp and 1.65 V offset produced periodic jumps in the loopback AC RMS display. The jumps stopped during the initial bench check with the generator change. This supports the ordering hypothesis. The precise clock drift and post-change frequency response have not been measured.
+
+**Next check:** repeat the paired sweep below with a fresh filename. Compare all three captures per tone, especially 800 Hz and 1 kHz. At 1 kHz the ideal average loses about 0.108 dB. Check the range across repeats as well as the median. The historical sweep remains the pre-change reference.
+
 ## Run the paired ADC experiment
 
 **Implemented on this branch.** Start with the existing two classic ESP32 boards. This test needs no external ADC or new PCB. It measures how much the receiver's adjacent-sample averaging changes sine amplitude.
 
-1. Use the existing low-voltage loopback only. With power off, connect generator GPIO25 through 1 kΩ to receiver GPIO34 and join grounds. Disconnect other signal sources. Use the existing generator firmware and flash [Receiver.ino](firmware/Receiver/Receiver.ino) from this branch to the receiver only.
+1. Use the existing low-voltage loopback only. With power off, connect generator GPIO25 through 1 kΩ to receiver GPIO34 and join grounds. Disconnect other signal sources. Use the current [generator](firmware/WaveformGenerator/WaveformGenerator.ino) and [receiver](firmware/Receiver/Receiver.ino) on their respective boards. The GeneratorPairTest sketch already includes the same ordering change.
 2. Close serial monitors. From the repository root run `python -m pip install pyserial numpy pyqtgraph PyQt6`, then `python desktop/scope.py`. Connect SCOPE and GEN to their respective ports and wait for live data.
 3. Open **Sine sweep**, check **Compare ADC pairs**, and select **Start sweep**. Leave both boards connected for about 36 seconds. The sweep requests a 2 Vpp sine at 1.65 V offset and restores the previous generator settings on completion. If restoration fails, check the output manually.
 4. Choose **Save CSV** with a fresh filename, for example `pairs.csv`. The summary has 13 frequencies. The companion `pairs.captures.csv` stores 39 individual measurement results, three per tone. Keep both. An interrupted run can save completed tones only.

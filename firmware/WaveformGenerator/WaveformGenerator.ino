@@ -56,7 +56,9 @@ bool play(int wave, int hz, int pp, int dc) {
       case 2: v = 1.0f - 4.0f * fabsf(x - 0.5f); break;
       default: v = 2.0f * x - 1.0f; break;
     }
-    samples[i] = codeForMv(dc + pp * 0.5f * v);
+    // Classic ESP32 mono DAC: compensate for adjacent-slot reversal before DMA.
+    static_assert(RATE_HZ % 2 == 0, "DAC pair ordering requires an even table");
+    samples[i ^ 1] = codeForMv(dc + pp * 0.5f * v);
     phase = (phase + hz) % RATE_HZ;
   }
   // The DMA driver copied the previous table, so it kept playing during calculation.
