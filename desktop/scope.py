@@ -1,7 +1,8 @@
 """ESP32 serial scope. Install with python -m pip install pyserial numpy pyqtgraph PyQt6
 Close Arduino's Serial Monitor and Plotter before connecting to the receiver.
 Requires firmware/Receiver/Receiver.ino on the receiving ESP32.
-Optional generator controls use firmware/WaveformGenerator/WaveformGenerator.ino.
+Optional generator controls use firmware/WaveformGenerator/WaveformGenerator.ino, or
+firmware/LadderGenerator/LadderGenerator.ino with the stage 3 resistor ladder.
 """
 import sys
 from pathlib import Path
@@ -294,6 +295,7 @@ class Generator(W.QWidget):
     def __init__(self):
         super().__init__()
         self.device = None
+        self.ladder = False  # True for the stage 3 board, where trimmers set the voltages.
         self.confirmed = None
         self.poll = QtCore.QTimer(self)
         self.poll.timeout.connect(self.read_reply)
@@ -317,7 +319,7 @@ class Generator(W.QWidget):
             box.setSuffix(" V")
         self.send = W.QPushButton("Apply")
         self.send.clicked.connect(self.apply)
-        self.info = W.QLabel("Connect GPIO25 board • output continues after disconnect")
+        self.info = W.QLabel("Connect generator board • output continues after disconnect")
         self.info.setWordWrap(True)
         outer = W.QVBoxLayout(self)
         outer.setContentsMargins(0, 6, 0, 0)
@@ -327,14 +329,22 @@ class Generator(W.QWidget):
         for item in (W.QLabel("GEN"), self.port, self.link, self.info):
             row.addWidget(item)
         row.setStretch(3, 1)
-        for item in (self.wave, self.hz, W.QLabel("Amplitude (Vpp)"), self.pp,
-                     W.QLabel("DC offset"), self.dc, self.send):
+        labels = W.QLabel("Amplitude (Vpp)"), W.QLabel("DC offset")
+        for item in (self.wave, self.hz, labels[0], self.pp, labels[1], self.dc, self.send):
             settings.addWidget(item)
+        self.voltage_controls = (*labels, self.pp, self.dc)
         self.enable_inputs(False)
 
     def enable_inputs(self, enabled):
         for widget in (self.wave, self.hz, self.pp, self.dc, self.send):
             widget.setEnabled(enabled)
+
+    def set_ladder(self, ladder):
+        """Offer what the connected board can do."""
+        self.ladder = ladder
+        self.hz.setMaximum(500_000 if ladder else 1000)
+        for widget in self.voltage_controls:
+            widget.setVisible(not ladder)
 
     def close_port(self, message="Port closed • output may still be active"):
         self.poll.stop()
@@ -365,6 +375,12 @@ class Generator(W.QWidget):
         self.poll.start(50)
 
     def apply(self):
+        if self.ladder:
+            if self.wave.currentIndex() and self.hz.value() > 100_000:
+                self.info.setText("Not applied • only the sine goes above 100 kHz")
+                return
+            self.command((self.wave.currentIndex(), self.hz.value()))
+            return
         pp, dc = round(self.pp.value()*1000), round(self.dc.value()*1000)
         if pp > 2 * min(dc, 3300 - dc):
             self.info.setText("Not applied • offset ± Vpp/2 must stay within 0 to 3.3 V")
@@ -377,14 +393,14 @@ class Generator(W.QWidget):
         self.info.setText("Applying…")
         self.deadline = time.monotonic() + 3
         try:
-            self.device.write(("SET %d %d %d %d\n" % self.pending).encode())
+            self.device.write(("SET " + " ".join(map(str, values)) + "\n").encode())
         except OSError as exc:
             self.close_port(str(exc))
 
     def read_reply(self):
         now = time.monotonic()
         if self.deadline and now >= self.deadline:
-            self.close_port("No confirmation • check generator port and WaveformGenerator.ino")
+            self.close_port("No confirmation • check generator port and sketch")
             return
         try:
             if self.pending is None and now >= self.retry:
@@ -402,24 +418,41 @@ class Generator(W.QWidget):
                 self.close_port(line)
                 return
             parts = line.split()
-            if len(parts) != 5 or parts[0] != "GEN1" or not all(v.isdigit() for v in parts[1:]):
+            if (len(parts), parts[:1]) not in ((5, ["GEN1"]), (4, ["GEN2"])) or not all(v.isdigit() for v in parts[1:]):
                 continue
             values = tuple(map(int, parts[1:]))
+            if parts[0] == "GEN2":
+                self.read_ladder(*values)
+                continue
             if self.pending is not None and self.pending != values:
                 continue
             wave, hz, pp, dc = values
             if not (0 <= wave < 4 and 5 <= hz <= 1000 and 0 <= pp <= 2*min(dc, 3300-dc)):
                 continue
-            self.confirmed = values
-            self.pending = ()
-            self.deadline = 0
-            self.enable_inputs(True)
-            self.wave.setCurrentIndex(wave)
-            self.hz.setValue(hz)
+            self.set_ladder(False)
+            self.confirm(values)
             self.pp.setValue(pp/1000)
             self.dc.setValue(dc/1000)
             self.info.setText(f"Set • {self.names[wave]}   {hz} Hz   {pp/1000:g} Vpp   "
                               f"{dc/1000:g} V offset   (nominal)")
+
+    def read_ladder(self, wave, hz, played):
+        if self.pending not in (None, (wave, hz)) or not (0 <= wave < 4 and 5 <= hz <= 500_000):
+            return
+        self.set_ladder(True)
+        self.confirm((wave, hz))
+        # Half the live rate, minus some margin, is all the live trace can follow.
+        hint = "   •   too fast for the live trace" if hz > RATE // 4 else ""
+        self.info.setText(f"Set • {self.names[wave]}   {played/1000:,.2f} Hz   •   LEVEL and OFFSET trimmers "
+                          f"set the voltages{hint}")
+
+    def confirm(self, values):
+        self.confirmed = values
+        self.pending = ()
+        self.deadline = 0
+        self.enable_inputs(True)
+        self.wave.setCurrentIndex(values[0])
+        self.hz.setValue(values[1])
 
 
 SWEEP_HZ = (10, 20, 50, 100, 200, 500, 1000)
@@ -500,6 +533,10 @@ class Sweep(W.QDialog):
         if (s.device is None or not s.samples.values or time.monotonic()-s.samples.last > 1
                 or g.device is None or not g.send.isEnabled() or g.confirmed is None):
             self.note.setText("Connect SCOPE and GEN and wait for live data and generator confirmation.")
+            return
+        if g.ladder:
+            self.note.setText("This sweep needs WaveformGenerator.ino. For the ladder board, close the app "
+                              "and run desktop/stage3.py.")
             return
         self.original = g.confirmed
         self.reset_table()

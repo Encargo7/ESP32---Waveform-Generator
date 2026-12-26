@@ -63,6 +63,8 @@ Wiring, steps and code: [stage 2 guide](stage2.md).
 
 *How clean a signal can eight digital pins make?*
 
+Parts, wiring, steps and code: [stage 3 guide](stage3.md).
+
 - Build an 8-bit R-2R resistor ladder from 0.1% resistors, or 1% ones sorted with a meter.
 - Drive it with the stage 2 parallel output, playing a wave table instead of a count.
 - Add a smoothing filter and an output amplifier with level control, offset control and a 50 Ω output.

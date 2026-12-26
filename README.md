@@ -29,7 +29,7 @@ Every stage ends in a measurement, and the next one starts only when that test p
 | ---: | --- | --- |
 | 1 | [Push the built-in converter to its limit](docs/stage1.md) | Passed: about 250,000 new readings per second, or 500,000 with a faster converter clock |
 | 2 | [Link the two ESP32s with eight wires](docs/stage2.md) | Passed: no errors at 8 MHz, or at any tested speed up to 13.33 MHz |
-| 3 | Faster waveform generator from a resistor ladder | Not started |
+| 3 | [Faster waveform generator from a resistor ladder](docs/stage3.md) | Designed and coded, not built yet |
 | 4 | Homemade converter from comparators | Not started |
 | 5 | Protected input circuit | Not started |
 | 6 | Converter board, designed and soldered | Not started |
@@ -61,8 +61,8 @@ The voltage calibration belongs to this pair of boards. Other boards need their 
 
 | Path | Contents |
 | --- | --- |
-| [firmware/](firmware) | Receiver and generator sketches, and the two stage 2 sketches |
-| [desktop/](desktop) | PC scope app and the stage 1 and 2 tests |
+| [firmware/](firmware) | Receiver and generator sketches, the two stage 2 sketches, and the stage 3 ladder generator |
+| [desktop/](desktop) | PC scope app and the stage 1, 2 and 3 tests |
 | [tools/](tools) | Sweep comparison script |
 | [tests/](tests) | Desktop checks that need no boards |
 | [docs/](docs) | Roadmap and bench results |
